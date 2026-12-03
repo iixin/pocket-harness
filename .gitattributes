@@ -1,0 +1,4 @@
+# Imported history is byte-for-byte; never let git normalise line endings or
+# encodings on checkout. This keeps the final tree hash-comparable to the
+# source repositories.
+* -text
