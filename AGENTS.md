@@ -1,0 +1,65 @@
+# pocket-harness — Agent 入口
+
+## 这是什么
+
+把 DSH 兼容内核/Host、Android 壳与桌面桥放进一棵 monorepo：手机在应用进程内跑 Rust Host
+（`libdsh_host_android.so`）并加载官方 Web UI；桌面通过 `packages/mobile-bridge` 接入手机会话；
+`packages/peers-panel` 让手机官方 UI 发现并打开 mesh 上的其他设备。协议基准是
+`docs/PROTOCOL.md` 与 `packages/protocol-cli`。
+
+## 目录
+
+- `crates/`：Rust workspace（`dsh-kernel` / `dsh-host` / `dsh-rust-cli` / `dsh-android-jni`），
+  外加 `tools/`（形状对照与容器验收）和 `docs/`（每轮实现记录）。
+- `apps/android/`：Gradle 工程、Java/JNI 桥与 PowerShell 构建脚本。
+- `packages/mobile-bridge/`：桌面 DSH bundle（Host 半 + 客户端半 + 安装指南）。
+- `packages/peers-panel/`：手机官方 UI 的「设备」面板客户端模块。
+- `packages/protocol-cli/`：零依赖 Node 协议参考实现 + CLI + 最小兼容 Host。
+
+## 常用命令
+
+**构建/测试都放后台 job**，`job_output` 用 `wait:false`；前台命令 ≤30s。
+
+```powershell
+# Rust（workspace 根在 crates/）
+cd crates
+cargo check --workspace --offline
+cargo test  --workspace --offline
+
+# Node
+npm test --prefix packages/mobile-bridge
+npm run smoke --prefix packages/protocol-cli
+
+# 协议形状对照（需要先起好 JS/Rust 两侧的 Host）
+node crates/tools/compare-shapes.mjs
+```
+
+容器模板（本机 wslc，非 Docker；镜像都在本地）：
+
+```powershell
+wslc run --session wslc-cli-$env:USERNAME --rm `
+  -v ${PWD}:/work -w /work `
+  -v "$env:USERPROFILE\.cargo\registry:/usr/local/cargo/registry" `
+  rust:slim cargo check --workspace --offline
+```
+
+Android 产物需要 `rust-android-builder` 镜像、本机 DSH 安装（`app.asar`）和独立的 agentd 运行时；
+脚本在 `apps/android/scripts/`，产物（`.so` / APK / 抽取出的官方资产）一律不入库。
+
+## 不变式
+
+- 不提交官方 Web 资产、`.so`、APK、`*.tgz`、`data/`、`.secrets/`、截图与诊断输出。
+- 不提交/不打印 API key、配对码、SSH 私钥；凭据只从环境变量或 App 私有存储读。
+- 协议形状改动先跑形状对照，并在 `docs/PROTOCOL.md` 登记差异。
+- 官方 UI 依赖 `app.asar`：桌面/Android 都先确保资产已抽取，否则 `/` 会退化。
+
+## 已知坑
+
+- `wslc run` 不带 `--session` 会落到空 admin 会话并联网 pull，超时挂死；始终固定 session。
+- `cargo --offline` 若报 `walkdir` 等锁版本不一致，挂载 rsproxy 源配置再跑；不要删 `Cargo.lock`。
+- 反向代理只能发一个 `content-length`：浏览器原头与自拼头重复会导致 Node 回无 body 的 `400`。
+- 真机换 `.so` 后必须 `am force-stop` 再启动；JNI 库不会热替换。
+- `apps/android/scripts/` 以 `apps/android` 为应用根、`crates/` 为 Rust 侧，全部使用 monorepo
+  相对路径；脚本可用 `-WhatIf` 做路径自检（不起容器、不跑构建）。
+- 旧单仓的 legacy `agentd` Rust 源不在本 monorepo 里（只有进程内 `dsh-host` 的 Android
+  cdylib）；APK 若需要 `libagentd.so`，必须先单独提供该运行时再跑构建。
