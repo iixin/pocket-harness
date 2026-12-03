@@ -1,0 +1,46 @@
+# Build output
+target/
+**/target/
+node_modules/
+**/node_modules/
+build/
+**/build/
+dist/*.tgz
+*.tgz
+
+# Local state / evidence / secrets
+data/
+.secrets/
+.wslc/
+diag/
+shots/
+artifacts/
+*.log
+*.local
+
+# Rust tooling leftovers
+crates/tools/out/
+crates/.demo-work/
+crates/.demo-work-real/
+crates/.ui-work/
+crates/.restart-state/
+crates/.restart-work/
+
+# Android
+*.apk
+*.aab
+*.jks
+*.keystore
+apps/android/local.properties
+apps/android/.gradle/
+apps/android/.android/
+apps/android/app/build/
+apps/android/app/src/main/jniLibs/
+apps/android/app/src/main/assets/official/
+apps/android/app/src/main/assets/dist/
+apps/android/app/src/main/assets/bin/
+apps/android/app/libs/*.jar
+
+# OS noise
+.DS_Store
+Thumbs.db
