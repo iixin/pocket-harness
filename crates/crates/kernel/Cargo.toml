@@ -1,0 +1,22 @@
+[package]
+name = "dsh-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DSH-compatible turn pipeline, tool runtime and event log"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Only used by the DeepSeek client. `rustls-tls` keeps the build free of OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# Remote-computer tools: SSH (exec + SFTP) against a plain computer that does
+# not run this app. `ring` keeps the crypto backend portable to Android.
+russh = { version = "0.64", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "3"
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync"] }
+
+[[example]]
+name = "dump_events"
+path = "examples/dump_events.rs"
