@@ -1,0 +1,24 @@
+[package]
+name = "dsh-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DSH wire-protocol shell: /, /?token=, POST /api/<ns>/<method>, /api/remote.mux"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+dsh-kernel = { workspace = true }
+# WebSocket **client** TLS for the voice-stream → DashScope bridge. `ring` is the
+# provider the kernel's reqwest already builds (no OpenSSL, no extra C toolchain).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+
+[[bin]]
+name = "dsh-rust-host"
+path = "src/main.rs"
+
+[lib]
+name = "dsh_host"
+path = "src/lib.rs"
