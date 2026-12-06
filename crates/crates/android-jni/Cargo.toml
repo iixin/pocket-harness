@@ -1,0 +1,18 @@
+[package]
+name = "dsh-android-jni"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "In-process JNI host (cdylib) that runs the dsh-rust Host inside an Android app process"
+
+[lib]
+name = "dsh_host_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+dsh-host = { workspace = true }
+dsh-kernel = { workspace = true }
+serde_json = { workspace = true }
+# JNI bindings: 0.21 is the version already present in the local cargo cache.
+jni = "0.21"
