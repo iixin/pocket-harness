@@ -1,0 +1,92 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Neither the official DSH shell nor the distribution payload is committed:
+// scripts/build-apk.ps1 generates both under build/generated/apk/ before Gradle
+// runs, and that directory is one extra asset root. Its subtrees keep their
+// names inside the APK, i.e. `apk/official/**` becomes `assets/official/**` and
+// `apk/dist/**` becomes `assets/dist/**` — the exact layout the app reads
+// (OfficialAssets / DistAssets). A clean checkout therefore builds from the
+// machine's DSH install, never from checked-in files.
+//
+// Why the dedicated `apk/` level: an asset source directory is merged flat onto
+// `assets/`, so `generated/official` and `generated/dist` as two roots both put
+// BUILD.json at `assets/BUILD.json` (duplicate-resource failure), and using
+// `generated/` itself overlaps AGP's own outputs under it (implicit-dependency
+// failure). One root whose children are `official/` and `dist/` is the only
+// shape that yields the layout above.
+def generatedAssets = layout.buildDirectory.dir('generated/apk').get().asFile
+
+android {
+    namespace 'com.nearby.agent'
+    compileSdk 35
+
+    sourceSets {
+        main {
+            assets.srcDirs += [generatedAssets]
+        }
+    }
+
+    defaultConfig {
+        applicationId 'com.nearby.agent'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        // The APK ships the JNI Host for both the phone (arm64-v8a) and the
+        // x86_64 emulator. `scripts/build-apk.ps1 -Abi arm64,x86_64` builds
+        // both .so files; packaging only ever includes what jniLibs holds.
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ''
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    // Pure-Java QR encoder for the "给新电脑安装" page (URL to the phone's
+    // distribution endpoint). Plain Maven coordinate, resolved into the Gradle
+    // cache like the rest of the dependencies (no vendored jar in the repo).
+    implementation 'com.google.zxing:core:3.5.3'
+}
+
+// The legacy SPA is retired: the app now ships the official DSH shell under
+// assets/official only. The old build script can still regenerate assets/web,
+// so drop it before assets are merged instead of trusting the source tree.
+tasks.register('dropLegacySpa', Delete) {
+    delete layout.projectDirectory.dir('src/main/assets/web')
+}
+tasks.configureEach { task ->
+    if (task.name == 'preBuild' || task.name == 'mergeDebugAssets' || task.name == 'mergeReleaseAssets') {
+        task.dependsOn 'dropLegacySpa'
+    }
+}
