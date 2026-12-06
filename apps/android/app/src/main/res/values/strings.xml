@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nearby Agent</string>
+    <string name="notification_channel">本机 Host 运行状态</string>
+    <string name="notification_channel_description">Nearby Agent 后台运行、本机 Host 与电脑连接状态</string>
+    <string name="accessibility_description">允许 Nearby Agent 读取当前界面的控件并执行点击、输入和返回操作。仅在你主动派发任务时使用。</string>
+</resources>
