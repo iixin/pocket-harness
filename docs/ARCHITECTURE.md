@@ -113,9 +113,10 @@ GET /plugins/events → HMR SSE（心跳 + graph 帧）
 ## 7. monorepo 边界
 
 - `crates/` 是 Rust workspace 的根：`cargo check --workspace` 就在这一层。
-- `apps/android/` 只放 Android 壳、JNI 调用面与构建脚本。手机上的 agentd mesh 运行时由独立仓库
-  构建并在打 APK 时注入，因此本仓库不包含 `libagentd.so`；`libdsh_host_android.so` 由
-  `crates/crates/android-jni` 产出。
+- `apps/android/` 放 Android 壳、JNI 调用面与构建脚本。手机上的 agentd mesh 运行时已经收编为
+  `apps/android/agentd/`（独立 cargo workspace，源自旧单仓 `nearby-agent/agent`），
+  出 `libagentd.so`；`libdsh_host_android.so` 由 `crates/crates/android-jni` 产出。
+  两个 `.so` 都由 `apps/android/scripts/build-rust.ps1` 打进 `jniLibs`。
 - `packages/*` 是 Node/浏览器侧代码，全部零运行时依赖或只依赖宿主注入模块。
 - `docs/` 是跨组件文档；`crates/docs/` 是每轮实现记录（第 2/3/4 轮）。
 

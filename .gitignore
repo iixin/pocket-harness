@@ -44,3 +44,5 @@ apps/android/app/libs/*.jar
 # OS noise
 .DS_Store
 Thumbs.db
+# legacy agentd crate build output
+**/.cargo-target/

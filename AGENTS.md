@@ -10,8 +10,11 @@
 ## 目录
 
 - `crates/`：Rust workspace（`dsh-kernel` / `dsh-host` / `dsh-rust-cli` / `dsh-android-jni`），
-  外加 `tools/`（形状对照与容器验收）和 `docs/`（每轮实现记录）。
+  外加 `tools/`（形状对照与容器验收）和 `docs/`（每轮实现记录）。出
+  `libdsh_host_android.so`（进程内 DSH Host）。
 - `apps/android/`：Gradle 工程、Java/JNI 桥与 PowerShell 构建脚本。
+- `apps/android/agentd/`：legacy mesh 运行时 `agentd`（从旧 `nearby-agent/agent` 收编），
+  独立 cargo workspace，出 `libagentd.so`（EasyTier `:17873` 设备面、配对存储、SSH 工具）。
 - `packages/mobile-bridge/`：桌面 DSH bundle（Host 半 + 客户端半 + 安装指南）。
 - `packages/peers-panel/`：手机官方 UI 的「设备」面板客户端模块。
 - `packages/protocol-cli/`：零依赖 Node 协议参考实现 + CLI + 最小兼容 Host。
@@ -43,8 +46,14 @@ wslc run --session wslc-cli-$env:USERNAME --rm `
   rust:slim cargo check --workspace --offline
 ```
 
-Android 产物需要 `rust-android-builder` 镜像、本机 DSH 安装（`app.asar`）和独立的 agentd 运行时；
-脚本在 `apps/android/scripts/`，产物（`.so` / APK / 抽取出的官方资产）一律不入库。
+Android 产物需要 `rust-android-builder` 镜像和本机 DSH 安装（`app.asar`）；脚本在
+`apps/android/scripts/`，产物（`.so` / APK / 抽取出的官方资产）一律不入库。
+
+```powershell
+apps/android/scripts/build-rust.ps1 -Abi arm64   # libagentd.so + libdsh_host_android.so
+apps/android/scripts/build-apk.ps1  -Abi arm64   # 官方资产 → 分发 bundle → .so → APK
+apps/android/scripts/build-rust.ps1 -WhatIf      # 路径自检
+```
 
 ## 不变式
 
@@ -61,5 +70,7 @@ Android 产物需要 `rust-android-builder` 镜像、本机 DSH 安装（`app.as
 - 真机换 `.so` 后必须 `am force-stop` 再启动；JNI 库不会热替换。
 - `apps/android/scripts/` 以 `apps/android` 为应用根、`crates/` 为 Rust 侧，全部使用 monorepo
   相对路径；脚本可用 `-WhatIf` 做路径自检（不起容器、不跑构建）。
-- 旧单仓的 legacy `agentd` Rust 源不在本 monorepo 里（只有进程内 `dsh-host` 的 Android
-  cdylib）；APK 若需要 `libagentd.so`，必须先单独提供该运行时再跑构建。
+- APK 里有**两个** Rust 产物，源码是两棵独立 workspace：`libdsh_host_android.so` 来自
+  `crates/`（`dsh-android-jni`），`libagentd.so` 来自 `apps/android/agentd`（legacy mesh 运行时）。
+  `agentd` 不进 `crates/` 的 workspace members（`edition = 2024`、自己的 `Cargo.lock`）；
+  只跑 `build-host.ps1` 只会得到 Host 的 `.so`，`libagentd.so` 由 `build-rust.ps1` 一起出。
