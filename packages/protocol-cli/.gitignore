@@ -1,0 +1,9 @@
+# Dependencies
+node_modules/
+
+# Generated evidence screenshots
+artifacts/*.png
+
+# Local logs
+*.log
+

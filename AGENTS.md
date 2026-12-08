@@ -74,3 +74,8 @@ apps/android/scripts/build-rust.ps1 -WhatIf      # 路径自检
   `crates/`（`dsh-android-jni`），`libagentd.so` 来自 `apps/android/agentd`（legacy mesh 运行时）。
   `agentd` 不进 `crates/` 的 workspace members（`edition = 2024`、自己的 `Cargo.lock`）；
   只跑 `build-host.ps1` 只会得到 Host 的 `.so`，`libagentd.so` 由 `build-rust.ps1` 一起出。
+- 手机分发 bundle（`/dist/*`）由 `scripts/build-dist.ps1` 从 `packages/mobile-bridge` 现打：
+  它**无条件**重生成 `lib/client.js`（面板/控制开关只存在于这个生成文件），并把 mtime 与 gzip
+  时钟归零，所以同一份源码永远得到同一个 sha256。手机侧 `DistAssets` 按 bundle sha256 判断
+  是否需要重解压。重打 APK 后可用 `assets/dist/BUILD.json` 的 `sha256` 与
+  `GET /dist/manifest.json` 对照验证。

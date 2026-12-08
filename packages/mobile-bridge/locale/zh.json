@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "手机桥接",
+    "description": "nearby-agent 手机功能的桌面半边，收拢为一个 bundle：会话网关、Mesh 身份与配对、设备发现与侧栏对话面板、安卓 composer 按钮，以及会话深链接。",
+    "detail": "docs/DETAIL.md"
+  }
+}

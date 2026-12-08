@@ -1,0 +1,11 @@
+# Local plugin data / state
+data/
+
+# Dependencies
+node_modules/
+
+# Packed bundle artefacts
+dist/*.tgz
+
+# Local logs
+*.log
