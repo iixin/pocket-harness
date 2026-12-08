@@ -1,0 +1,51 @@
+# dsh-mobile-bridge — one row for all four desktop halves.
+#
+# Replaces the previous split rows (`mobile-gateway`, `devices`,
+# `phone-bridge`, `session-link`) with one bundle: the Host half mounts the
+# gateway + identity listener + device service, and `dsh.client` contributes
+# the device sidebar panel, the Android composer buttons and the `?session=`
+# deep link.
+#
+# Gated to the Desktop runtime: `process.versions.electron` only exists inside
+# the Electron main process, so a headless `dsh` never mounts a desktop-only
+# listener.
+- insert:
+    - id: mobile-bridge
+      name: 'dsh-mobile-bridge'
+      disabled: !!js "!process.versions.electron"
+      config:
+        # Shared by both Host halves: bearer token, `pairings.json`, `devices.json`.
+        dataDir: './data'
+        gateway:
+          # 0.0.0.0 exposes the gateway to the LAN; 127.0.0.1 is loopback-only.
+          listenHost: 127.0.0.1
+          listenPort: 17872
+          # Relative to the bundle root. Leave `token` empty to use this file.
+          token: ''
+          tokenFile: './data/token'
+          # Optional one-time pairing code; consumed by the first /auth hit.
+          pairingCode: ''
+          # SPA dist directory (only used when desktopUiProxy is off).
+          webRoot: './web/dist'
+          # Shown verbatim in the phone header.
+          model: deepseek-flash
+          maxToolResultBytes: 8192
+          maxBufferedFrames: 5000
+          heartbeatMs: 15000
+          # Set true while desktop-side updates drain connections (returns 503).
+          locked: false
+          # Render the official shell in the phone instead of the bundled SPA.
+          desktopUiProxy: true
+          # Mesh identity listener `/api/device`; 0 disables it.
+          peersListenHost: 0.0.0.0
+          peersListenPort: 17873
+          peersName: yixin
+        devices:
+          # Loopback broker the 「设备」 panel calls.
+          listenHost: 127.0.0.1
+          listenPort: 17874
+          subnet: '10.144.0.0/24'
+          devicePort: 17873
+          # Leave empty to derive the self-exclusion id from gateway.peersName.
+          identityName: ''
+          identityId: ''

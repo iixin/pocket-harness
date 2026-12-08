@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Mobile bridge",
+    "description": "Desktop half of the nearby-agent phone features in one bundle: session gateway, mesh identity and pairing, device discovery with a sidebar conversation panel, Android composer buttons, and session deep links.",
+    "detail": "docs/DETAIL.md"
+  }
+}
