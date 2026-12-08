@@ -1,0 +1,29 @@
+{
+  "name": "dsh-ports",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone interface layer + CLI for the DSH Host protocol (no official packages, zero dependencies)",
+  "bin": {
+    "dsh-cli": "bin/dsh-cli.mjs",
+    "dsh-host": "bin/dsh-host.mjs"
+  },
+  "scripts": {
+    "smoke": "node test/cli-smoke.mjs",
+    "probe:waterfall": "node test/probe-waterfall.mjs",
+    "host": "node bin/dsh-host.mjs",
+    "smoke:host-a": "node test/host-a-smoke.mjs",
+    "ui:host-a": "node test/host-a-ui.mjs",
+    "smoke:host-b": "node test/host-b-smoke.mjs",
+    "ui:host-b": "node test/host-b-ui.mjs",
+    "probe:host-b": "node test/probe-host-b.mjs",
+    "smoke:host-c": "node test/host-c-smoke.mjs",
+    "ui:host-c": "node test/host-c-ui.mjs",
+    "probe:host-c": "node test/probe-host-c.mjs",
+    "fixture:host-c": "node tools/capture-client-modules.mjs --live",
+    "parity:host-c": "node tools/compare-bundle-parity.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
