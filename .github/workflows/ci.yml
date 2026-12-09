@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+      - run: cargo check --workspace --all-targets
+      - run: cargo test --workspace
+
+  node:
+    runs-on: ubuntu-latest
+    # `test/cli-smoke.mjs` talks to a live Host and needs a token; GitHub-hosted
+    # runners have neither. It is kept as a manual step gated on DSH_TOKEN so a
+    # clean-runner run stays green.
+    env:
+      DSH_TOKEN: ${{ secrets.DSH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test --prefix packages/mobile-bridge
+      - name: protocol-cli smoke (manual; needs a live Host + DSH_TOKEN)
+        if: ${{ env.DSH_TOKEN != '' }}
+        run: npm run smoke --prefix packages/protocol-cli
