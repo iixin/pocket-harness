@@ -1,5 +1,9 @@
 # pocket-harness
 
+[![CI](https://github.com/iixin/pocket-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/iixin/pocket-harness/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/iixin/pocket-harness?label=release)](https://github.com/iixin/pocket-harness/releases)
+[![license](https://img.shields.io/github/license/iixin/pocket-harness)](LICENSE)
+
 English | [简体中文](README.zh-CN.md)
 
 **A DSH-compatible kernel and Host that run inside the Android app process, so a phone and a desktop can be devices for each other.**

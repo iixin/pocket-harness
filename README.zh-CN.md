@@ -1,5 +1,9 @@
 # pocket-harness
 
+[![CI](https://github.com/iixin/pocket-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/iixin/pocket-harness/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/iixin/pocket-harness?label=release)](https://github.com/iixin/pocket-harness/releases)
+[![license](https://img.shields.io/github/license/iixin/pocket-harness)](LICENSE)
+
 [English](README.md) | 简体中文
 
 **在 Android 应用进程里跑一套 DSH 兼容内核与 Host，让手机和电脑互为设备、协作开发。**
