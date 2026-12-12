@@ -969,9 +969,22 @@ for(const input of document.querySelectorAll('[data-allow]')){input.addEventList
     // endpoints this gateway owns (`/mobile/api/*` was remapped above and never
     // reaches the shell). The phone reaches it through /auth, so the cookie
     // check above still gates the whole UI.
+    //
+    // A paired device is authorized here by *this gateway's* token, but the
+    // official shell only accepts its own `dsh-auth-*` cookie: forwarding the
+    // device Bearer makes every `/api/*` call answer `401 unauthorized` (the
+    // phone's "paired but cannot open a session" symptom). Flag the caller so
+    // the proxy swaps the bearer for an operator cookie it mints itself. The
+    // control gate above already ran, so an ungranted device still gets 403
+    // before the proxy is involved.
     if (config.desktopUiProxy && desktopUi !== undefined && !mobileApi) {
       const local = path === '/api/health' || path === '/api/diagnostics'
-      if (!local) return desktopUi.handleHttp(req, res)
+      if (!local) {
+        return desktopUi.handleHttp(req, res, {
+          pairedDevice: callerDevice !== null,
+          authority: req.headers.host,
+        })
+      }
     }
 
     try {
