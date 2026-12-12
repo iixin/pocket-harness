@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1 — 2026-12-12
+
+多设备场景的修复：设备身份、代理鉴权、重复行。
+
+- **设备身份**：`identity.json` 持久 UUID 取代主机名派生 id；分发包不再写死 `peersName`
+  （此前所有电脑共用同一 id，手机按 id 去重只显示一台）。
+- **代理鉴权**：配对设备访问 `/api/*` 时网关改用 `/connect` 换取的 operator cookie 转发，
+  不再透传设备 Bearer（官方 shell 只认自己的 cookie，表现为 401/502）。
+- **同地址合并**：扫描时把同 `host:port` 的旧身份并入在线身份并迁移 token；两个在线身份标
+  `identityConflict`，无法归属的保留并标 `needsRepair`。
+- 设备面板、协议字段（`addressKey`/`identityConflict`/`needsRepair`/`identityMigration`）与
+  文档同步；新增 Rust/JS 合并与代理用例。
+
 ## 0.1.0 — 2026-12-10
 
 第一个可运行版本：手机在应用进程内跑 DSH 兼容内核与 Host，桌面通过 bundle/设备面接入，mesh 上

@@ -53,3 +53,5 @@
   `desktop-<name>-<hash>` 的配对记录会按「名字+地址」迁移到新 UUID；映射不了的会在
   `GET /peers/api/devices` 的 `identityMigration.needsRepair` 和 `peers.log` 里明确报
   「需要重新配对」，不会静默丢。
+
+- 配对设备请求 /api/* 时不能用设备 Bearer 直接转发官方 shell（官方只认绑定 host:port 的 cookie）：网关要先换 operator cookie、去掉 authorization 再转发，门禁仍在代理之前判定。详见根 AGENTS.md。

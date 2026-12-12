@@ -79,3 +79,12 @@ apps/android/scripts/build-rust.ps1 -WhatIf      # 路径自检
   时钟归零，所以同一份源码永远得到同一个 sha256。手机侧 `DistAssets` 按 bundle sha256 判断
   是否需要重解压。重打 APK 后可用 `assets/dist/BUILD.json` 的 `sha256` 与
   `GET /dist/manifest.json` 对照验证。
+- 配对设备的令牌**不能直接转发给官方 shell**：官方 `/api/*` 只认绑定 `host:port` 的
+  `dsh-auth-*` / v2 cookie。网关必须先用 `/connect?token=<launch>` 换 operator cookie，
+  转发时去掉设备 `authorization` 并注入它，否则表现为 401（手机侧显示 502）。控制门禁
+  （`allowInbound`）仍要在代理之前判定。
+- **设备 id 持久化后仍可能变**（删 `identity.json`、迁移、重装）。所以扫描阶段必须按
+  `host:port` 合并"已配对但离线"的旧身份与在线身份（迁移 token、删旧行），否则同一台机器会
+  出现两行；无法判定归属时保留并标 `needsRepair`，绝不要静默删 token。
+- `adb install -r` 要求签名一致：不同 clone 会生成不同 debug keystore。保留设备在用的
+  `apps/android/.android/debug.keystore`，否则只能卸载重装（丢 App 数据）。
