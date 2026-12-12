@@ -39,13 +39,18 @@
           # Mesh identity listener `/api/device`; 0 disables it.
           peersListenHost: 0.0.0.0
           peersListenPort: 17873
-          peersName: yixin
+          # Display name only (default: this machine's hostname). NEVER hardcode
+          # a name here: the device id is a random UUID persisted in
+          # `./data/identity.json`, but a shipped default name still makes every
+          # install look like the same machine in people's device lists.
+          peersName: ''
         devices:
           # Loopback broker the 「设备」 panel calls.
           listenHost: 127.0.0.1
           listenPort: 17874
           subnet: '10.144.0.0/24'
           devicePort: 17873
-          # Leave empty to derive the self-exclusion id from gateway.peersName.
+          # Discovery self-exclusion uses the persistent UUID from
+          # `./data/identity.json`; `identityId` is an explicit override only.
           identityName: ''
           identityId: ''

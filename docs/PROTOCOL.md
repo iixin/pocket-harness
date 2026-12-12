@@ -155,6 +155,20 @@ GET  /peers/api/proxy/<id>/   同源反代对方 UI
 扫描按 48 并发、300 ms 连接超时、结果缓存 30 秒；代理只重写前缀，转发原 `Host` 头，并在
 Host 侧维护每设备 cookie jar。
 
+`/api/device` 的 `id` 是桌面端持久随机 UUID（`<dataDir>/identity.json`），**不是**主机名
+派生；`name` 只是显示名。因此同 name/同 hostname 的两台桌面是两个设备。`/peers/api/devices`
+的每一行是 `id,name,host,port,paired,online`，另外新增（向后兼容的纯增量字段）：
+
+| 字段 | 含义 |
+|---|---|
+| `addressKey` | `id@host:port`；`id` 冲突时行/面板/配对的兜底键 |
+| `identityConflict` | 同一 `id` 在两个不同地址上出现（旧版 id 派生 / 复制了 `identity.json`）；为 `true` 时两行都要显示，不能按 id 去重 |
+| `identityMigration` | 响应顶层：`remapped[{from,to,name,address}]`（旧 `desktop-<name>-<hash>` 配对按名字+地址迁到新 UUID）、`needsRepair[{id,name,reason}]`（映射不了时明确要求重新配对） |
+
+扫描的额外目标来自 `127.0.0.1:17873`（模拟器 `adb reverse` 回退）、`DSH_PEERS_EXTRA`
+与 `<stateDir>/peers-targets.txt`（每行 `host:port`；测试机/转发场景用，纯发现输入）。
+
+
 ## 10. 已知差异与未实现
 
 | 项 | 状态 |

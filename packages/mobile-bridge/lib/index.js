@@ -35,6 +35,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { resolveDefaultDataDir } from './platform.js'
+import { sharedDeviceIdentity } from './device-identity.js'
 import {
   Config as gatewayConfigSchema,
   apply as mountGateway,
@@ -170,6 +171,15 @@ export function apply(ctx, rawConfig = {}) {
   const logger = ctx.logger ?? console
   const config = normalizeConfig(rawConfig)
   migrateLegacyData(config, logger)
+  // Resolve (creating on first start) the permanent device identity **before**
+  // either half opens its store: the first call also remaps legacy
+  // `desktop-<name>-<hash>` rows, and a store that loaded the old keys first
+  // would rewrite them on its next save.
+  sharedDeviceIdentity({
+    dataDir: config.dataDir,
+    name: config.gateway.peersName || config.devices.identityName || undefined,
+    logger,
+  })
 
   mountGateway(ctx, {
     ...config.gateway,

@@ -44,3 +44,12 @@
   `~/.dsh/profiles/desktop/plugins/mobile-bridge/`（按文件复制，别整目录递归，否则出现
   `lib/lib`）→ `plugin_manager` disable/enable 热重载 → 核对部署副本的 mtime 与关键字符串。
   只改源码、只跑 `npm test` 都不算生效；已连续两轮「代码对但没部署」，用户以为没改。
+- **设备 id 是持久随机 UUID，不是主机名派生**：首次启动生成 `<dataDir>/identity.json`
+  （0600，只读），`id` 由它决定；`name` 只是显示名（默认 `hostname()`，可被 `peersName`
+  覆盖）。所以两台机器同 name/同 hostname 但不同 `dataDir` 是**两个**设备；改 name 不换 id；
+  删/换 `identity.json` 等于换新设备，手机要重新配对。**分发 patch 里绝不能写死
+  `peersName`**：历史版本写过 `peersName: yixin`，每台装完都自报 yixin，id 又由 name 派生，
+  于是所有电脑同一个 id，手机按 id 去重只显示一台（本 bug 的根因）。旧 id
+  `desktop-<name>-<hash>` 的配对记录会按「名字+地址」迁移到新 UUID；映射不了的会在
+  `GET /peers/api/devices` 的 `identityMigration.needsRepair` 和 `peers.log` 里明确报
+  「需要重新配对」，不会静默丢。

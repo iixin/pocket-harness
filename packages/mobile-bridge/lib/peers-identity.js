@@ -11,6 +11,11 @@
  * a long-lived device token. The code/token pair lives in `pairing.js`; this
  * file only parses the HTTP request and never logs either secret.
  *
+ * The advertised `id` is a random UUID persisted in `<dataDir>/identity.json`
+ * (see `device-identity.js`), **never** derived from the display name: two
+ * machines with the same name must stay two devices on the phone, and renaming
+ * one must not lose its pairing.
+ *
  * Everything else is forwarded to the gateway's loopback listener on the same
  * machine, so the phone can also load the desktop's official shell through the
  * gateway's authenticated desktop-UI proxy. Forwarded requests are marked with
@@ -24,8 +29,8 @@
 
 import { createServer, request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
-import { createHash } from 'node:crypto'
-import { hostname } from 'node:os'
+
+import { legacyPeersIdentityId, sharedDeviceIdentity } from './device-identity.js'
 
 const HOP_BY_HOP = new Set([
   'connection',
@@ -48,21 +53,20 @@ function endToEndHeaders(source) {
   return out
 }
 
-/** Stable, readable device id (`desktop-<hostname>-<hash>`), independent of the port. */
-export function peersIdentityId(name = hostname()) {
-  const safe = String(name)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '-')
-    .replace(/^-+|-+$/gu, '')
-    .slice(0, 40)
-  const digest = createHash('sha1').update(String(name)).digest('hex').slice(0, 6)
-  return `desktop-${safe || 'host'}-${digest}`
-}
+/**
+ * The **old** name-derived id (`desktop-<hostname>-<hash>`).
+ *
+ * Exported only so persisted rows written before the persistent UUID can be
+ * recognised and migrated (`device-identity.js`); never use it as an id.
+ */
+export const peersIdentityId = legacyPeersIdentityId
 
 /**
  * @param {object} options
+ * @param {string} [options.dataDir] data directory holding `identity.json`
+ *   (default: no persistence — a per-process id)
  * @param {string} [options.name] advertised display name (default: hostname)
- * @param {string} [options.id] stable id (default: derived from the name)
+ * @param {string} [options.id] explicit id override (config `identityId`)
  * @param {number} [options.port] identity/mesh port (default 17873)
  * @param {string} [options.host] bind address (default 0.0.0.0)
  * @param {string} [options.forwardHost] gateway loopback host (default 127.0.0.1)
@@ -74,8 +78,17 @@ export function peersIdentityId(name = hostname()) {
  */
 export function createPeersIdentityServer(options = {}) {
   const logger = options.logger ?? console
-  const name = options.name || hostname()
-  const id = options.id || peersIdentityId(name)
+  // The id is a random UUID persisted at `<dataDir>/identity.json`; `name` is
+  // display only, so two machines (or two data dirs) can share a name and still
+  // be two devices. See device-identity.js for why this is not name-derived.
+  const deviceIdentity = sharedDeviceIdentity({
+    dataDir: options.dataDir,
+    name: options.name,
+    id: options.id,
+    logger,
+  })
+  const name = deviceIdentity.name
+  const id = deviceIdentity.id
   const pairing = options.pairing
   const host = options.host || '0.0.0.0'
   const requestedPort = Number.isInteger(options.port) ? options.port : 17873

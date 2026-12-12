@@ -10,7 +10,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -90,8 +90,11 @@ test('HTTP: /peers/api/self reports the caller grant, not another device\'s', as
     assert.equal(offBody.name, 'yixin')
     assert.equal(offBody.paired, true)
     assert.equal(offBody.youMayControl, false)
-    assert.equal(typeof offBody.id, 'string')
-    assert.ok(offBody.id.startsWith('desktop-'))
+    // The id is the persistent UUID from `<dataDir>/identity.json`, not a
+    // name-derived string: see test/identity.test.mjs.
+    assert.match(offBody.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu)
+    const identity = JSON.parse(readFileSync(join(directory, 'identity.json'), 'utf8'))
+    assert.equal(offBody.id, identity.id, '/peers/api/self must agree with identity.json')
 
     // Pairing alone is not control: session RPCs are refused with 403 until the
     // desktop switches the grant on. `/peers/api/self` and diagnostics stay

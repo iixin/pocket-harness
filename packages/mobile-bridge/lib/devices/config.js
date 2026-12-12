@@ -91,9 +91,10 @@ export function normalizeConfig(raw = {}) {
     dataDir: text(value.dataDir),
     tokenFile: text(value.tokenFile),
     token: text(value.token),
-    // Self-exclusion for discovery. The id defaults to the mobile-gateway's
-    // `peersIdentityId(hostname())`; `identityName` mirrors the gateway's
-    // `peersName` when that row uses a custom name, `identityId` overrides both.
+    // Self-exclusion for discovery. The id is the persistent UUID shared with
+    // the gateway (`<dataDir>/identity.json`), never a name-derived value:
+    // `identityName` is display metadata only and `identityId` is an explicit
+    // override for unusual deployments.
     identityName: text(value.identityName),
     identityId: text(value.identityId),
     logger: value.logger ?? console,

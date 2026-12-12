@@ -251,9 +251,19 @@ export function createMeshServer({
     /** @type {Map<string, object>} */
     const merged = new Map()
 
+    // Panel key: the id is identity, so use it — except when two addresses
+    // answer with one id (identity conflict), where the address is the only
+    // fact that tells the two devices apart. See scan.js.
+    const rowKey = (device) => (device.identityConflict === true
+      ? (device.addressKey || `${device.id}@${device.host}:${String(device.port)}`)
+      : device.id)
+
     for (const device of discovered) {
-      merged.set(device.id, {
+      const key = rowKey(device)
+      merged.set(key, {
         id: device.id,
+        addressKey: device.addressKey || `${device.id}@${device.host}:${String(device.port)}`,
+        identityConflict: device.identityConflict === true,
         name: device.name,
         baseUrl: device.baseUrl,
         online: true,
@@ -265,15 +275,29 @@ export function createMeshServer({
     }
 
     for (const entry of stored) {
-      const existing = merged.get(entry.id)
+      // A stored row belongs to the discovered row at the same address when its
+      // id is ambiguous; otherwise the id alone is exact.
+      const storedParts = baseUrlParts(entry.baseUrl)
+      const conflictMatch = storedParts === undefined
+        ? undefined
+        : discovered.find(
+          (device) => device.id === entry.id
+            && device.identityConflict === true
+            && baseUrlParts(device.baseUrl)?.host === storedParts.host,
+        )
+      const key = conflictMatch !== undefined ? rowKey(conflictMatch) : entry.id
+      const existing = merged.get(key)
       if (existing !== undefined) {
         existing.paired = true
+        existing.addressKey = existing.addressKey || key
         if (!existing.baseUrl) existing.baseUrl = entry.baseUrl
         continue
       }
       const live = knownLive.get(entry.id)
-      merged.set(entry.id, {
+      merged.set(key, {
         id: entry.id,
+        addressKey: key,
+        identityConflict: conflictMatch !== undefined,
         name: live?.device.name ?? entry.name,
         baseUrl: live?.device.baseUrl ?? entry.baseUrl,
         online: live !== undefined,
@@ -309,17 +333,29 @@ export function createMeshServer({
     return rows
   }
 
-  /** Resolve a device id from this process's discovery or the pairing store. */
+  /**
+   * Resolve a device id **or** an `addressKey` (`id@host:port`) from this
+   * process's discovery or the pairing store. The address key is what an
+   * identity-conflict row sends, so the two ambiguous devices stay addressable.
+   */
   function resolveDevice(id) {
-    const discovered = (scanCache?.devices ?? []).find((device) => device.id === id)
+    const key = typeof id === 'string' ? id : ''
+    const discovered = (scanCache?.devices ?? []).find(
+      (device) => device.id === key || device.addressKey === key,
+    )
     if (discovered !== undefined) {
-      return { id: discovered.id, name: discovered.name, baseUrl: discovered.baseUrl }
+      return {
+        id: discovered.id,
+        name: discovered.name,
+        baseUrl: discovered.baseUrl,
+        addressKey: discovered.addressKey,
+      }
     }
-    const live = knownLive.get(id)
+    const live = knownLive.get(key)
     if (live !== undefined) {
       return { id: live.device.id, name: live.device.name, baseUrl: live.device.baseUrl }
     }
-    const stored = store.get(id)
+    const stored = store.get(key)
     if (stored !== undefined) {
       return { id: stored.id, name: stored.name, baseUrl: stored.baseUrl }
     }

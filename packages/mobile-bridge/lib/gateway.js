@@ -48,7 +48,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { hostname as osHostname } from 'node:os'
 
 import { PRIVATE_FILE_MODE, hardenFileModeSync } from './platform.js'
-import { peersIdentityId } from './peers-identity.js'
+import { sharedDeviceIdentity } from './device-identity.js'
 
 const MODULE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -944,9 +944,17 @@ for(const input of document.querySelectorAll('[data-allow]')){input.addEventList
       const deviceId = pairing.deviceForToken(supplied)
       if (deviceId === null) return unauthorized(res)
       const row = pairing.deviceRows().find((item) => item.id === deviceId)
-      const name = config.peersName || osHostname()
+      // The id this desktop advertises to the mesh (`/api/device`), not a
+      // name-derived guess: a peer matching itself by id must compare against
+      // the same persistent UUID the identity listener reports.
+      const identity = sharedDeviceIdentity({
+        dataDir: config.dataDir,
+        name: config.peersName || undefined,
+        logger,
+      })
+      const name = identity.name
       return json(res, 200, {
-        id: peersIdentityId(name),
+        id: identity.id,
         name,
         paired: true,
         youMayControl: row?.allowInbound === true,

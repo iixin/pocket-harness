@@ -15,6 +15,19 @@
 //! GET  /api/device                        this Host's own identity (no token)
 //! ```
 //!
+//! Identity is the id, not the address: the desktop advertises a random UUID
+//! persisted in its own `identity.json`, so two machines with one hostname (or
+//! one `peersName`) stay two rows. Two records with one id at two addresses are
+//! still two devices: they are keyed `id@host:port`, flagged
+//! `identityConflict: true`, and every row also carries its `addressKey`.
+//! Pairing rows written under the old name-derived `desktop-<name>-<hash>` id
+//! are migrated to the UUID by name + address; an unmappable row is reported as
+//! "needs re-pairing" instead of being dropped.
+//!
+//! Extra probe targets (beyond `10.144.0.0/24:17873`) come from this device's
+//! loopback, `DSH_PEERS_EXTRA` and `<stateDir>/peers-targets.txt`; they exist so
+//! an emulator (or a second forwarded desktop) can be discovered too.
+//!
 //! The proxy rewrites nothing except the `/peers/api/proxy/<deviceId>` prefix:
 //! the browser's `Host` header is forwarded unchanged (the desktop gateway's
 //! official-shell proxy signs its cookie against the authority it receives), the
@@ -52,6 +65,9 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const SCAN_WORKERS: usize = 48;
 /// File (in the Host state directory) holding paired devices.
 const PAIRS_FILE: &str = "peers.json";
+/// Extra `host:port` probe targets, one per line (blank/`#` lines ignored).
+/// Read at start beside `peers.json`; complements `DSH_PEERS_EXTRA`.
+const EXTRA_TARGETS_FILE: &str = "peers-targets.txt";
 /// Pairs file schema version.
 const PAIRS_VERSION: u64 = 1;
 
@@ -122,6 +138,29 @@ struct Cache {
     last_error: Option<String>,
 }
 
+/// One pairing row moved from the old name-derived id to the persistent UUID.
+#[derive(Clone, Debug, Default)]
+struct RemappedPair {
+    from: String,
+    to: String,
+    name: String,
+    address: String,
+}
+
+/// One legacy pairing row that could not be mapped and must be re-paired.
+#[derive(Clone, Debug, Default)]
+struct RepairPair {
+    id: String,
+    name: String,
+}
+
+/// What `Peers::migrate_legacy_pairs` did on this request (also audited).
+#[derive(Clone, Debug, Default)]
+struct MigrationReport {
+    remapped: Vec<RemappedPair>,
+    needs_repair: Vec<RepairPair>,
+}
+
 /// Discovery + pairing + proxy state shared by every request handler.
 pub struct Peers {
     scan_port: u16,
@@ -145,6 +184,62 @@ pub struct Peers {
     listen_port: AtomicU16,
 }
 
+/// One extra probe target: `host:port` (IPv6 in brackets), `#` for a comment.
+fn parse_target(line: &str) -> Option<(String, u16)> {
+    let text = line.trim();
+    if text.is_empty() || text.starts_with('#') {
+        return None;
+    }
+    let (host, port) = text.rsplit_once(':')?;
+    let port: u16 = port.trim().parse().ok()?;
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() || port == 0 {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+fn push_target(targets: &mut Vec<(String, u16)>, host: &str, port: u16) {
+    let host = host.trim();
+    if host.is_empty() || port == 0 {
+        return;
+    }
+    if targets.iter().any(|(known, known_port)| known == host && *known_port == port) {
+        return;
+    }
+    targets.push((host.to_string(), port));
+}
+
+/// The scan's non-/24 targets: this device's own loopback (the emulator's
+/// `adb reverse` fallback) plus anything in `DSH_PEERS_EXTRA` or
+/// `<stateDir>/peers-targets.txt`.
+///
+/// The file lets a phone whose mesh port is taken reach a *second* forwarded
+/// desktop (`adb reverse tcp:17973 tcp:17973` + `127.0.0.1:17973`), which is how
+/// two same-hostname desktops are verified on one test rig; it is a plain
+/// discovery input, never a credential.
+fn load_extra_targets(store_root: Option<&Path>) -> Vec<(String, u16)> {
+    let mut targets = Vec::new();
+    push_target(&mut targets, "127.0.0.1", SCAN_PORT);
+    if let Ok(extra) = std::env::var("DSH_PEERS_EXTRA") {
+        for line in extra.split([',', ';', '\n']) {
+            if let Some((host, port)) = parse_target(line) {
+                push_target(&mut targets, &host, port);
+            }
+        }
+    }
+    if let Some(root) = store_root {
+        if let Ok(text) = std::fs::read_to_string(root.join(EXTRA_TARGETS_FILE)) {
+            for line in text.lines() {
+                if let Some((host, port)) = parse_target(line) {
+                    push_target(&mut targets, &host, port);
+                }
+            }
+        }
+    }
+    targets
+}
+
 impl Peers {
     /// Build the discovery state; `store_root` is the Host state directory.
     pub fn new(store_root: Option<&Path>) -> Self {
@@ -161,7 +256,7 @@ impl Peers {
         Self {
             scan_port: SCAN_PORT,
             subnet: SCAN_SUBNET.to_string(),
-            extra_targets: vec![("127.0.0.1".to_string(), SCAN_PORT)],
+            extra_targets: load_extra_targets(store_root),
             cache: Mutex::new(Cache::default()),
             scan_lock: Mutex::new(()),
             pairs: Mutex::new(pairs),
@@ -201,6 +296,11 @@ impl Peers {
     /// The cached devices, rescanning when the cache is older than 30 s.
     pub fn devices(&self, force: bool) -> Value {
         let (found, scanned_at, cached) = self.ensure_scan(force);
+        // A pairing row written under the old name-derived id
+        // (`desktop-<name>-<hash>`) is moved to the desktop's persistent UUID by
+        // name + address **before** the rows are merged, so an upgraded desktop
+        // stays paired instead of showing up as a new, unpaired device.
+        let migration = self.migrate_legacy_pairs(&found);
         let pairs = self
             .pairs
             .lock()
@@ -209,23 +309,53 @@ impl Peers {
         let own_id = self.own_id();
         let mut rows = Vec::new();
         let mut seen = std::collections::HashSet::new();
+
+        // Identity is the id; the address is only where it answers today. Two
+        // *different* addresses answering with one id are two devices (a cloned
+        // `identity.json`, or an old build that derived the id from the
+        // hostname): keep both rows, key them `id@host:port` and flag the
+        // conflict instead of collapsing them into one.
+        let mut addresses: HashMap<String, HashSet<String>> = HashMap::new();
+        for device in &found {
+            addresses
+                .entry(device.identity.id.clone())
+                .or_default()
+                .insert(address_of(device));
+        }
+        let conflicted = |device: &Found| {
+            addresses
+                .get(&device.identity.id)
+                .map(|set| set.len() > 1)
+                .unwrap_or(false)
+        };
+
         // The same identity can answer both on the mesh and on loopback (the
         // emulator fallback uses `adb reverse`); keep the mesh entry.
         let mut best: HashMap<String, &Found> = HashMap::new();
         for device in &found {
-            match best.get(&device.identity.id) {
+            let key = if conflicted(device) {
+                address_key_of(device)
+            } else {
+                device.identity.id.clone()
+            };
+            match best.get(&key) {
                 Some(existing) if existing.source == "mesh" || device.source != "mesh" => {}
                 _ => {
-                    best.insert(device.identity.id.clone(), device);
+                    best.insert(key, device);
                 }
             }
         }
-        let mut ordered: Vec<&Found> = best.values().copied().collect();
-        ordered.sort_by(|left, right| left.identity.id.cmp(&right.identity.id));
-        for device in ordered {
+        let mut ordered: Vec<(String, &Found)> = best.into_iter().collect();
+        ordered.sort_by(|left, right| left.0.cmp(&right.0));
+        for (_key, device) in ordered {
             seen.insert(device.identity.id.clone());
-            let paired = pairs.get(&device.identity.id);
-            let mut row = device_json(device, paired, true);
+            let conflict = conflicted(device);
+            let paired = if conflict {
+                pair_for_address(&pairs, device)
+            } else {
+                pairs.get(&device.identity.id)
+            };
+            let mut row = device_json(device, paired, true, conflict);
             row["allowInbound"] = json!(self.control_allow(&device.identity.id));
             rows.push(row);
         }
@@ -255,7 +385,7 @@ impl Peers {
                 source: "stored",
                 last_seen_ms: 0,
             };
-            let mut row = device_json(&device, Some(paired), false);
+            let mut row = device_json(&device, Some(paired), false, false);
             row["allowInbound"] = json!(self.control_allow(id));
             rows.push(row);
         }
@@ -268,7 +398,57 @@ impl Peers {
             "scanning": false,
             "subnet": self.subnet,
             "port": self.scan_port,
+            "identityMigration": {
+                "remapped": migration.remapped.iter().map(|entry| json!({
+                    "from": entry.from,
+                    "to": entry.to,
+                    "name": entry.name,
+                    "address": entry.address,
+                })).collect::<Vec<_>>(),
+                "needsRepair": migration.needs_repair.iter().map(|entry| json!({
+                    "id": entry.id,
+                    "name": entry.name,
+                    "reason": "name-matches-but-address-does-not; needs re-pairing / 需要重新配对",
+                })).collect::<Vec<_>>(),
+            },
         })
+    }
+
+    /// Move pairing rows keyed by the old name-derived id
+    /// (`desktop-<hostname>-<sha1[0..6]>`) onto the desktop's persistent UUID.
+    ///
+    /// The upgrade leaves exactly two facts that identify the same machine: its
+    /// display name and the address it was reached at. A row matching both is
+    /// re-keyed (token included) so the user does not have to pair again. A row
+    /// whose name matches a *live* device at another address cannot be trusted
+    /// (the machine moved, or two machines share a name) and is reported as
+    /// "needs re-pairing" instead of being dropped silently.
+    fn migrate_legacy_pairs(&self, found: &[Found]) -> MigrationReport {
+        let mut report = MigrationReport::default();
+        let changed = {
+            let mut pairs = self
+                .pairs
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            remap_legacy_pairs(&mut pairs, found, &mut report)
+        };
+        for entry in &report.remapped {
+            self.audit(&format!(
+                "identity-migrated from={} to={} name={} address={}",
+                entry.from, entry.to, entry.name, entry.address
+            ));
+        }
+        for entry in &report.needs_repair {
+            self.audit(&format!(
+                "identity-migration needs re-pairing id={} name={} \
+                 (name matches a live device at another address)",
+                entry.id, entry.name
+            ));
+        }
+        if changed {
+            self.save_pairs();
+        }
+        report
     }
 
     fn ensure_scan(&self, force: bool) -> (Vec<Found>, u64, bool) {
@@ -496,14 +676,30 @@ impl Peers {
                 &json!({ "ok": false, "error": "cannot-pair-self" }),
             );
         }
-        let known = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .devices
-            .iter()
-            .find(|device| device.identity.id == id)
-            .cloned();
+        let known = {
+            // `addressKey` disambiguates two discovered devices that still share
+            // one identity id; the panel sends it for identityConflict rows.
+            let address_key = body
+                .get("addressKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            self
+                .cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .devices
+                .iter()
+                .find(|device| {
+                    if address_key.is_empty() {
+                        device.identity.id == id
+                    } else {
+                        address_key_of(device) == address_key
+                    }
+                })
+                .cloned()
+        };
         let name = body
             .get("name")
             .and_then(Value::as_str)
@@ -937,13 +1133,17 @@ impl Peers {
 
 // ------------------------------------------------------------------ helpers
 
-fn device_json(device: &Found, paired: Option<&Paired>, online: bool) -> Value {
+fn device_json(device: &Found, paired: Option<&Paired>, online: bool, conflict: bool) -> Value {
     json!({
         "id": device.identity.id,
+        // Always present: `id@host:port`. Unique even when two devices still
+        // advertise one id, and the key the panel/proxy can address them by.
+        "addressKey": address_key_of(device),
+        "identityConflict": conflict,
         "name": if device.identity.name.is_empty() { device.identity.id.clone() } else { device.identity.name.clone() },
         "baseUrl": device.base_url,
         "host": device.host,
-        "port": device.identity.port,
+        "port": device_port(device),
         "version": device.identity.version,
         "capabilities": device.identity.capabilities,
         "online": online,
@@ -951,6 +1151,146 @@ fn device_json(device: &Found, paired: Option<&Paired>, online: bool) -> Value {
         "source": device.source,
         "lastSeen": device.last_seen_ms,
     })
+}
+
+/// The port a discovered device actually answers on (advertised, else the URL).
+fn device_port(device: &Found) -> u16 {
+    if device.identity.port > 0 {
+        device.identity.port
+    } else {
+        split_base_url(&device.base_url)
+            .map(|(_, port)| port)
+            .unwrap_or(0)
+    }
+}
+
+/// `host:port` of a discovery result: the address, never the identity.
+fn address_of(device: &Found) -> String {
+    format!("{}:{}", device.host, device_port(device))
+}
+
+/// Dedup/key fallback for two records that share one identity id.
+fn address_key_of(device: &Found) -> String {
+    format!("{}@{}", device.identity.id, address_of(device))
+}
+
+/// True for an id the old name derivation could have produced.
+fn legacy_desktop_id(id: &str) -> bool {
+    id.starts_with("desktop-") && id.len() > "desktop-".len()
+}
+
+fn same_name(left: &str, right: &str) -> bool {
+    let left = left.trim();
+    let right = right.trim();
+    !left.is_empty() && !right.is_empty() && left.eq_ignore_ascii_case(right)
+}
+
+/// The pairing row that belongs to one address-conflicted discovery result.
+fn pair_for_address<'a>(
+    pairs: &'a BTreeMap<String, Paired>,
+    device: &Found,
+) -> Option<&'a Paired> {
+    pairs.values().find(|row| {
+        host_of(&row.base_url) == device.host
+            && (row.port == 0 || row.port == device_port(device))
+    })
+}
+
+/// Re-key legacy pairing rows; see `Peers::migrate_legacy_pairs`.
+///
+/// Kept as a free function over the map so the unit tests can exercise the
+/// mapping (and the "needs re-pairing" branch) without a filesystem or a scan.
+fn remap_legacy_pairs(
+    pairs: &mut BTreeMap<String, Paired>,
+    found: &[Found],
+    report: &mut MigrationReport,
+) -> bool {
+    let mut changed = false;
+    let legacy: Vec<String> = pairs
+        .keys()
+        .filter(|id| legacy_desktop_id(id))
+        .cloned()
+        .collect();
+    for old_id in legacy {
+        let Some(row) = pairs.get(&old_id).cloned() else {
+            continue;
+        };
+        let address = split_base_url(&row.base_url).map(|(host, _)| host);
+        let candidate = found.iter().find(|device| {
+            let advertised = device.identity.id.trim();
+            !advertised.is_empty()
+                && advertised != old_id
+                // A row stored with the id as its name has no name to compare;
+                // the address alone is then the only usable fact.
+                && (row.name.is_empty() || row.name == old_id || same_name(&row.name, &device.identity.name))
+                && match address.as_deref() {
+                    Some(host) => device.host == host,
+                    None => true,
+                }
+        });
+        let Some(device) = candidate else {
+            // The name is live but at a different address: the user must pair
+            // again, and must be told instead of losing the row quietly.
+            let name_live = !row.name.is_empty()
+                && row.name != old_id
+                && found
+                    .iter()
+                    .any(|device| same_name(&row.name, &device.identity.name));
+            if name_live {
+                report.needs_repair.push(RepairPair {
+                    id: old_id.clone(),
+                    name: row.name.clone(),
+                });
+            }
+            continue;
+        };
+        let new_id = device.identity.id.clone();
+        let mut entry = row.clone();
+        entry.id = new_id.clone();
+        if entry.name.is_empty() {
+            entry.name = device.identity.name.clone();
+        }
+        if entry.base_url.is_empty() {
+            entry.base_url = device.base_url.clone();
+        }
+        if entry.port == 0 {
+            entry.port = device_port(device);
+        }
+        match pairs.get(&new_id) {
+            Some(existing) => {
+                // A row written after the upgrade wins: only fill its blanks.
+                let mut merged = existing.clone();
+                if merged.token.is_empty() {
+                    merged.token = entry.token;
+                }
+                if merged.base_url.is_empty() {
+                    merged.base_url = entry.base_url;
+                }
+                if merged.name.is_empty() {
+                    merged.name = entry.name;
+                }
+                if merged.port == 0 {
+                    merged.port = entry.port;
+                }
+                if merged.paired_at == 0 {
+                    merged.paired_at = entry.paired_at;
+                }
+                pairs.insert(new_id.clone(), merged);
+            }
+            None => {
+                pairs.insert(new_id.clone(), entry);
+            }
+        }
+        pairs.remove(&old_id);
+        report.remapped.push(RemappedPair {
+            from: old_id,
+            to: new_id,
+            name: row.name.clone(),
+            address: address.unwrap_or_default(),
+        });
+        changed = true;
+    }
+    changed
 }
 
 fn now_ms() -> u64 {
@@ -2097,5 +2437,202 @@ mod tests {
             !header_lines(&get).iter().any(|line| line.starts_with("content-length:")),
             "a GET must not be framed: {get:?}"
         );
+    }
+
+    // ------------------------------------------- identity / address keys
+
+    fn named_device(id: &str, name: &str, host: &str, port: u16) -> Found {
+        let mut device = found_device(id, host, port);
+        device.identity.name = name.into();
+        device
+    }
+
+    fn temp_peers(label: &str) -> (PathBuf, Peers) {
+        let dir = std::env::temp_dir().join(format!("dsh-peers-{label}-{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir.clone(), Peers::new(Some(&dir)))
+    }
+
+    #[test]
+    fn extra_targets_are_read_from_the_state_file() {
+        let (dir, _) = temp_peers("extra-targets");
+        // The fixture must be authored before `Peers::new`; rebuild from it.
+        std::fs::write(
+            dir.join(EXTRA_TARGETS_FILE),
+            "# test rig\n127.0.0.1:17973\n\nnot-a-target\n",
+        )
+        .unwrap();
+        let peers = Peers::new(Some(&dir));
+        assert!(
+            peers
+                .extra_targets
+                .contains(&("127.0.0.1".to_string(), 17973)),
+            "the forwarded desktop target must be loaded: {:?}",
+            peers.extra_targets
+        );
+        assert_eq!(
+            peers
+                .extra_targets
+                .iter()
+                .filter(|(host, port)| host == "127.0.0.1" && *port == SCAN_PORT)
+                .count(),
+            1,
+            "the default loopback fallback must appear once"
+        );
+        assert_eq!(parse_target("[::1]:17873"), Some(("::1".to_string(), 17873)));
+        assert_eq!(parse_target("# comment"), None);
+        assert_eq!(parse_target("10.144.0.2"), None);
+        drop(peers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn seed_cache(peers: &Peers, devices: Vec<Found>) {
+        let mut cache = peers.cache.lock().unwrap();
+        cache.devices = devices;
+        cache.scanned_at = Some(Instant::now());
+        cache.scanned_at_ms = now_ms();
+    }
+
+    /// Two same-named desktops used to advertise one id; both must be listed.
+    #[test]
+    fn two_devices_with_one_id_at_different_addresses_are_both_listed() {
+        let (dir, peers) = temp_peers("identity-conflict");
+        seed_cache(
+            &peers,
+            vec![
+                named_device("desktop-yixin-72ac43", "yixin", "10.144.0.2", 17873),
+                named_device("desktop-yixin-72ac43", "yixin", "127.0.0.1", 17973),
+            ],
+        );
+        let value = peers.devices(false);
+        let rows = value["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "identity conflict collapsed two devices: {value}");
+        let keys: HashSet<&str> = rows
+            .iter()
+            .map(|row| row["addressKey"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            HashSet::from([
+                "desktop-yixin-72ac43@10.144.0.2:17873",
+                "desktop-yixin-72ac43@127.0.0.1:17973",
+            ])
+        );
+        for row in rows {
+            assert_eq!(row["identityConflict"], true, "conflict must be flagged: {row}");
+            // The documented row shape keeps every field the panel reads.
+            for field in ["id", "name", "host", "port", "paired", "online", "addressKey"] {
+                assert!(!row[field].is_null(), "missing {field}: {row}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One id answering on the mesh and on loopback stays one row (no conflict).
+    #[test]
+    fn one_id_at_one_address_stays_one_row() {
+        let (dir, peers) = temp_peers("identity-single");
+        seed_cache(
+            &peers,
+            vec![
+                named_device("desktop-a-abc123", "pc", "127.0.0.1", 17873),
+                named_device("desktop-a-abc123", "pc", "127.0.0.1", 17873),
+            ],
+        );
+        let value = peers.devices(false);
+        let rows = value["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "duplicate address must merge: {value}");
+        assert_eq!(rows[0]["identityConflict"], false);
+        assert_eq!(rows[0]["addressKey"], "desktop-a-abc123@127.0.0.1:17873");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The old name-derived id is migrated onto the persistent UUID by
+    /// name + address, keeping the token so the desktop stays paired.
+    #[test]
+    fn a_legacy_pair_row_is_migrated_by_name_and_address() {
+        let (dir, peers) = temp_peers("identity-migrate");
+        {
+            let mut pairs = peers.pairs.lock().unwrap();
+            pairs.insert(
+                "desktop-yixin-72ac43".into(),
+                Paired {
+                    id: "desktop-yixin-72ac43".into(),
+                    name: "yixin".into(),
+                    base_url: "http://10.144.0.2:17873".into(),
+                    port: 17873,
+                    token: "legacy-token".into(),
+                    paired_at: 1,
+                },
+            );
+        }
+        seed_cache(
+            &peers,
+            vec![
+                named_device("5f0c2a5e-0b7d-4a4e-8f3a-0d8b6f1c2e34", "yixin", "10.144.0.2", 17873),
+                named_device("9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "yixin", "127.0.0.1", 17973),
+            ],
+        );
+        let value = peers.devices(false);
+        let pairs = peers.pairs.lock().unwrap();
+        assert!(
+            !pairs.contains_key("desktop-yixin-72ac43"),
+            "the legacy id must be gone: {value}"
+        );
+        let migrated = pairs
+            .get("5f0c2a5e-0b7d-4a4e-8f3a-0d8b6f1c2e34")
+            .expect("row must move to the UUID at the same address");
+        assert_eq!(migrated.token, "legacy-token", "the token must survive the migration");
+        assert_eq!(migrated.name, "yixin");
+        let report = &value["identityMigration"];
+        assert_eq!(report["remapped"][0]["from"], "desktop-yixin-72ac43");
+        assert_eq!(report["remapped"][0]["to"], "5f0c2a5e-0b7d-4a4e-8f3a-0d8b6f1c2e34");
+        // Persisted, so the next start does not need the scan again.
+        let text = std::fs::read_to_string(dir.join(PAIRS_FILE)).unwrap();
+        assert!(text.contains("legacy-token"));
+        assert!(!text.contains("desktop-yixin-72ac43"));
+        drop(pairs);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When the name is live at another address the row cannot be trusted:
+    /// report "needs re-pairing" and keep the row (never drop it silently).
+    #[test]
+    fn an_unmappable_legacy_pair_row_is_reported_not_dropped() {
+        let (dir, peers) = temp_peers("identity-needs-repair");
+        {
+            let mut pairs = peers.pairs.lock().unwrap();
+            pairs.insert(
+                "desktop-yixin-72ac43".into(),
+                Paired {
+                    id: "desktop-yixin-72ac43".into(),
+                    name: "yixin".into(),
+                    base_url: "http://10.144.0.99:17873".into(),
+                    port: 17873,
+                    token: "old-token".into(),
+                    paired_at: 1,
+                },
+            );
+        }
+        seed_cache(
+            &peers,
+            vec![named_device(
+                "5f0c2a5e-0b7d-4a4e-8f3a-0d8b6f1c2e34",
+                "yixin",
+                "10.144.0.2",
+                17873,
+            )],
+        );
+        let value = peers.devices(false);
+        assert!(value["identityMigration"]["remapped"].as_array().unwrap().is_empty());
+        assert_eq!(value["identityMigration"]["needsRepair"][0]["id"], "desktop-yixin-72ac43");
+        assert!(
+            peers.pairs.lock().unwrap().contains_key("desktop-yixin-72ac43"),
+            "an unmappable row must survive for the user to inspect"
+        );
+        let audit = std::fs::read_to_string(dir.join("peers.log")).unwrap_or_default();
+        assert!(audit.contains("needs re-pairing"), "the audit must explain it: {audit}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

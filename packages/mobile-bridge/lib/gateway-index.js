@@ -18,6 +18,7 @@ import { createDshAdapter } from './adapter.js'
 import { createDesktopUiProxy } from './desktop-ui-proxy.js'
 import { createPeersIdentityServer } from './peers-identity.js'
 import { sharedPairingStore } from './pairing.js'
+import { sharedDeviceIdentity } from './device-identity.js'
 
 const MODULE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -163,6 +164,15 @@ export function apply(ctx, rawConfig = {}) {
   // restart keeps existing pairings; the code itself is short-lived. The
   // instance is shared with the 「设备」 panel's host half, so both surfaces read
   // and write the *same* rows (`pairing.json`) instead of keeping two stores.
+  //
+  // The persistent identity is resolved first: the first call per data directory
+  // also remaps legacy `desktop-<name>-<hash>` rows to the new UUID, which must
+  // happen before the pairing/device stores read their files.
+  const identity = sharedDeviceIdentity({
+    dataDir,
+    name: config.peersName || undefined,
+    logger,
+  })
   const pairing = sharedPairingStore({ dataDir, logger })
 
   const gateway = createGateway({
@@ -227,7 +237,9 @@ export function apply(ctx, rawConfig = {}) {
     if (info && config.peersListenPort > 0) {
       try {
         peersIdentity = createPeersIdentityServer({
+          dataDir,
           name: config.peersName || undefined,
+          id: identity.id,
           host: config.peersListenHost,
           port: config.peersListenPort,
           forwardPort: info.port,

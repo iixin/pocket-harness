@@ -120,6 +120,15 @@ export async function probeDevice({ host, port = DEFAULT_DEVICE_PORT, timeoutMs 
 
 /**
  * Probe a whole target list.
+ *
+ * Results are keyed by **identity id**, never by address: an address is where a
+ * device happens to answer right now (mesh IP, loopback, adb forward), an id is
+ * who it is. Two machines that still advertise one id at two different
+ * addresses (a clone of `identity.json`, an old build that derived the id from
+ * the hostname) are nevertheless **two** devices: each row then carries
+ * `addressKey = id@host:port` and `identityConflict: true`, so the panel (and
+ * the phone) can render both instead of collapsing them into one row.
+ *
  * @returns {Promise<{devices: object[], attempted: number, durationMs: number, scannedAt: number, errors: object[]}>}
  */
 export async function scanSubnet({
@@ -144,6 +153,19 @@ export async function scanSubnet({
     return device
   })
   const devices = found.filter((device) => device !== undefined && !self.has(device.id))
+
+  // How many distinct addresses answer with each id? >1 is an identity
+  // conflict: keep every row and make the key address-qualified.
+  const addressesById = new Map()
+  for (const device of devices) {
+    const addresses = addressesById.get(device.id) ?? new Set()
+    addresses.add(`${device.host}:${String(device.port)}`)
+    addressesById.set(device.id, addresses)
+  }
+  for (const device of devices) {
+    device.addressKey = `${device.id}@${device.host}:${String(device.port)}`
+    device.identityConflict = (addressesById.get(device.id)?.size ?? 1) > 1
+  }
   devices.sort((left, right) => left.host.localeCompare(right.host))
   return {
     devices,
