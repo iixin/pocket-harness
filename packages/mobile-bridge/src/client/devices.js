@@ -547,6 +547,16 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-label-secondary)',
         background: 'var(--dsw-alias-bg-layer-2)',
       },
+      // Identity conflicts are warnings, not errors of this panel: both rows
+      // stay usable, the user only has to pick which one to open.
+      badgeDanger: {
+        borderRadius: '999px',
+        padding: '1px 8px',
+        fontSize: '11px',
+        lineHeight: '1.6',
+        color: 'var(--dsw-alias-state-error-primary)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+      },
       onlineText: {
         marginLeft: 'auto',
         fontSize: '11px',
@@ -1167,6 +1177,13 @@ window.__ModuleLoader__.load({
             'aria-hidden': 'true',
           }),
           h('strong', { style: S.deviceName }, device.name || device.id),
+          // Several ids at one address (two live processes) or one id at several
+          // addresses (a copied identity.json): both rows stay, labelled.
+          device.addressConflict === true
+            ? h('span', { style: S.badgeDanger, 'data-conflict': 'address', title: '同一个地址上有两个设备身份在应答' }, '地址冲突')
+            : device.identityConflict === true
+              ? h('span', { style: S.badgeDanger, 'data-conflict': 'identity', title: '同一个设备 id 出现在两个地址上' }, '身份冲突')
+              : null,
           h('span', { style: status.style, 'data-control-status': status.text }, status.text),
           h('span', { style: S.onlineText }, device.online ? '在线' : '离线'),
         ),

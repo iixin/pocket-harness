@@ -161,9 +161,17 @@ Host 侧维护每设备 cookie jar。
 
 | 字段 | 含义 |
 |---|---|
-| `addressKey` | `id@host:port`；`id` 冲突时行/面板/配对的兜底键 |
-| `identityConflict` | 同一 `id` 在两个不同地址上出现（旧版 id 派生 / 复制了 `identity.json`）；为 `true` 时两行都要显示，不能按 id 去重 |
-| `identityMigration` | 响应顶层：`remapped[{from,to,name,address}]`（旧 `desktop-<name>-<hash>` 配对按名字+地址迁到新 UUID）、`needsRepair[{id,name,reason}]`（映射不了时明确要求重新配对） |
+| `addressKey` | `id@host:port`；`id` 或地址冲突时行/面板/配对的兜底键 |
+| `identityConflict` | 同一 `id` 在两个不同地址上出现（旧版 id 派生 / 复制了 `identity.json`），或同一地址上出现两个 `id`；为 `true` 时两行都要显示，不能按 id 去重 |
+| `addressConflict` | 同一 `host:port` 上有两个 `id` 同时在应答（真的两个进程）→ 两行都保留并显示「地址冲突」 |
+| `needsRepair` | 这一行的旧身份无法自动归属（名字与占用该地址的身份不一致）；令牌**保留未删**，需要重新配对 |
+| `identityMigration` | 响应顶层：`remapped[{from,to,name,address}]`（旧 `desktop-<name>-<hash>` 配对按名字+地址迁到新 UUID；以及同地址换 id 后把旧令牌迁到在线 id）、`needsRepair[{id,name,reason}]`（映射不了时明确要求重新配对） |
+
+同地址换身份（先有 `80426693-…`、之后持久化修复生成 `bfac0b3b-…`）：一条在线 + 其余同
+`host:port` 的 `paired` 且离线行 → 视为同一台机器的旧身份，令牌迁到在线 id、只留在线那行，
+并写 `[peers] identity migrated id=old→new addr=…`（`peers.log` + stderr）。迁移落盘到
+`files/rhost/peers.json`（手机）与 `data/devices.json`（桌面面板）。同 id 多地址（NAT/多网卡）
+仍按 `addressKey=id@host:port` 保留多行。
 
 扫描的额外目标来自 `127.0.0.1:17873`（模拟器 `adb reverse` 回退）、`DSH_PEERS_EXTRA`
 与 `<stateDir>/peers-targets.txt`（每行 `host:port`；测试机/转发场景用，纯发现输入）。

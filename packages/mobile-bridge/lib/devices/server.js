@@ -20,6 +20,7 @@ import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { DEFAULT_DEVICE_PORT, VERSION, tokenMatches } from './config.js'
 import { foldHistory, pageHistory } from './history.js'
+import { mergeSameAddressStore } from './identity-merge.js'
 import { resolveSelfId } from './identity.js'
 import { hostsForSubnet, probeDevice, scanSubnet } from './scan.js'
 import {
@@ -167,6 +168,13 @@ export function createMeshServer({
   const knownLive = new Map()
   /** Folded transcripts keyed by `deviceId\0sessionId`, refreshed after a TTL. */
   const historyCache = new Map()
+  /**
+   * What the last `collectDevices` identity merge did (tokens are never part of
+   * it): reported by `GET /mesh/api/devices` so the panel and the operator can
+   * see that an old identity was folded instead of re-paired.
+   * @type {{remapped: object[], needsRepair: object[], addressConflicts: string[]}}
+   */
+  let lastMigration = { remapped: [], needsRepair: [], addressConflicts: [] }
   let actualPort = config.listenPort
   let started = false
 
@@ -246,15 +254,22 @@ export function createMeshServer({
     // Belt and braces: the scan already drops selfId, but a cache written by an
     // older build (or a future scan bug) must not reach the panel either.
     const discovered = (scanCache?.devices ?? []).filter((device) => device.id !== selfId)
+    // A stored row can belong to a machine that now answers under a *different*
+    // id (same `host:port`, new persisted UUID): fold it before merging, so the
+    // panel does not list one machine twice and the pairing token survives.
+    // `data/devices.json` is rewritten by the store itself.
+    lastMigration = mergeSameAddressStore({ store, discovered, logger })
     const stored = await refreshStoredLiveness()
     const storedById = new Map(stored.map((entry) => [entry.id, entry]))
+    const needsRepair = new Set(lastMigration.needsRepair.map((entry) => entry.id))
     /** @type {Map<string, object>} */
     const merged = new Map()
 
     // Panel key: the id is identity, so use it — except when two addresses
-    // answer with one id (identity conflict), where the address is the only
-    // fact that tells the two devices apart. See scan.js.
-    const rowKey = (device) => (device.identityConflict === true
+    // answer with one id, or two ids answer at one address (identity conflict),
+    // where the address is the only fact that tells the two devices apart. See
+    // scan.js.
+    const rowKey = (device) => (device.identityConflict === true || device.addressConflict === true
       ? (device.addressKey || `${device.id}@${device.host}:${String(device.port)}`)
       : device.id)
 
@@ -263,7 +278,9 @@ export function createMeshServer({
       merged.set(key, {
         id: device.id,
         addressKey: device.addressKey || `${device.id}@${device.host}:${String(device.port)}`,
-        identityConflict: device.identityConflict === true,
+        identityConflict: device.identityConflict === true || device.addressConflict === true,
+        addressConflict: device.addressConflict === true,
+        needsRepair: false,
         name: device.name,
         baseUrl: device.baseUrl,
         online: true,
@@ -298,6 +315,9 @@ export function createMeshServer({
         id: entry.id,
         addressKey: key,
         identityConflict: conflictMatch !== undefined,
+        addressConflict: false,
+        // Kept only because its token could not be attributed: re-pair it.
+        needsRepair: needsRepair.has(entry.id),
         name: live?.device.name ?? entry.name,
         baseUrl: live?.device.baseUrl ?? entry.baseUrl,
         online: live !== undefined,
@@ -842,6 +862,12 @@ export function createMeshServer({
         sendJson(req, res, 200, {
           ok: true,
           devices,
+          // Same shape the phone's Host reports: an old identity was folded
+          // into the id that answers, or it needs a new pairing.
+          identityMigration: {
+            remapped: lastMigration.remapped,
+            needsRepair: lastMigration.needsRepair,
+          },
           scannedAt: scanCache?.scannedAt ?? null,
           scanning: scanInFlight !== null,
         })
@@ -859,6 +885,12 @@ export function createMeshServer({
             attempted: result.attempted,
             found: result.devices.length,
             durationMs: result.durationMs,
+          },
+          // A scan is when an old identity is folded: report it here too, so the
+          // panel can say "已迁移" right after the click that caused it.
+          identityMigration: {
+            remapped: lastMigration.remapped,
+            needsRepair: lastMigration.needsRepair,
           },
           devices,
         })

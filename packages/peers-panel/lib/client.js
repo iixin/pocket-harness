@@ -267,6 +267,18 @@ window.__ModuleLoader__.load({
           }, `${device.host ?? ''}${device.port ? `:${device.port}` : ''}`),
           chip(device.online === true ? '在线' : '离线', device.online === true ? C.ok : C.dim),
           status,
+          // Two kinds of identity conflict, both kept as separate rows:
+          // several ids at one address (two live processes) and one id at
+          // several addresses (a copied identity.json).
+          device.addressConflict === true
+            ? chip('地址冲突', C.danger, '同一个地址上有两个设备身份在应答；两行都保留，请确认要连哪一台')
+            : device.identityConflict === true
+              ? chip('身份冲突', C.danger, '同一个设备 id 出现在两个地址上（复制了 identity.json）')
+              : null,
+          // Kept (not deleted) because its old token could not be attributed.
+          device.needsRepair === true
+            ? chip('需要重新配对', C.danger, '旧身份的配对令牌无法自动归属到当前身份；令牌仍保留，未删除')
+            : null,
         ]),
         paired
           ? h('div', {
@@ -732,7 +744,9 @@ window.__ModuleLoader__.load({
                   : '还没有发现设备。确认双方在同一个 EasyTier 网段，然后点「扫描」。'),
             ]
           : devices.map((device) => h(DeviceRow, {
-              key: device.id,
+              // Key by addressKey: when an id is listed at two addresses (a
+              // copied identity.json) the id alone is not unique.
+              key: device.addressKey || device.id,
               device,
               peer: peerAccess[device.id],
               busy: busyId !== '' && busyId === device.id,

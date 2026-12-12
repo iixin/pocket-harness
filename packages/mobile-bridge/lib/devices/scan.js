@@ -119,6 +119,44 @@ export async function probeDevice({ host, port = DEFAULT_DEVICE_PORT, timeoutMs 
 }
 
 /**
+ * Annotate discovery results with the two identity conflicts the panel shows.
+ *
+ * - one id at several addresses → `identityConflict` (a cloned `identity.json`,
+ *   or an old build that derived the id from the hostname);
+ * - several ids at one address → `addressConflict` (two live processes, or — far
+ *   more often — a machine whose persisted id changed once, which
+ *   `mergeSameAddressStore` repairs before the panel sees it), also reported as
+ *   `identityConflict` so an older panel keeps both rows.
+ *
+ * Every row carries `addressKey = id@host:port`, which stays unique even when an
+ * id or an address repeats.
+ *
+ * @param {object[]} devices discovery results, annotated in place
+ * @returns {object[]} the same array
+ */
+export function markIdentityConflicts(devices) {
+  const addressesById = new Map()
+  const idsByAddress = new Map()
+  for (const device of devices) {
+    const address = `${device.host}:${String(device.port)}`
+    const addresses = addressesById.get(device.id) ?? new Set()
+    addresses.add(address)
+    addressesById.set(device.id, addresses)
+    const ids = idsByAddress.get(address) ?? new Set()
+    ids.add(device.id)
+    idsByAddress.set(address, ids)
+  }
+  for (const device of devices) {
+    const address = `${device.host}:${String(device.port)}`
+    device.addressKey = `${device.id}@${address}`
+    device.addressConflict = (idsByAddress.get(address)?.size ?? 1) > 1
+    device.identityConflict = (addressesById.get(device.id)?.size ?? 1) > 1
+      || device.addressConflict
+  }
+  return devices
+}
+
+/**
  * Probe a whole target list.
  *
  * Results are keyed by **identity id**, never by address: an address is where a
@@ -153,19 +191,7 @@ export async function scanSubnet({
     return device
   })
   const devices = found.filter((device) => device !== undefined && !self.has(device.id))
-
-  // How many distinct addresses answer with each id? >1 is an identity
-  // conflict: keep every row and make the key address-qualified.
-  const addressesById = new Map()
-  for (const device of devices) {
-    const addresses = addressesById.get(device.id) ?? new Set()
-    addresses.add(`${device.host}:${String(device.port)}`)
-    addressesById.set(device.id, addresses)
-  }
-  for (const device of devices) {
-    device.addressKey = `${device.id}@${device.host}:${String(device.port)}`
-    device.identityConflict = (addressesById.get(device.id)?.size ?? 1) > 1
-  }
+  markIdentityConflicts(devices)
   devices.sort((left, right) => left.host.localeCompare(right.host))
   return {
     devices,

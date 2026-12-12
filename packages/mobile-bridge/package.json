@@ -26,7 +26,7 @@
   },
   "scripts": {
     "build:client": "node scripts/merge-client.mjs",
-    "test": "node --test test/bundle-smoke.mjs test/client-bundle.mjs test/platforms.test.mjs test/pairing-revoke.test.mjs test/pairing-grant.test.mjs test/identity.test.mjs"
+    "test": "node --test test/bundle-smoke.mjs test/client-bundle.mjs test/platforms.test.mjs test/pairing-revoke.test.mjs test/pairing-grant.test.mjs test/identity.test.mjs test/identity-merge.test.mjs test/desktop-ui-operator.test.mjs"
   },
   "dsh": {
     "manifestVersion": 1,

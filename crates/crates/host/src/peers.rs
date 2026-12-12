@@ -20,9 +20,18 @@
 //! one `peersName`) stay two rows. Two records with one id at two addresses are
 //! still two devices: they are keyed `id@host:port`, flagged
 //! `identityConflict: true`, and every row also carries its `addressKey`.
-//! Pairing rows written under the old name-derived `desktop-<name>-<hash>` id
-//! are migrated to the UUID by name + address; an unmappable row is reported as
-//! "needs re-pairing" instead of being dropped.
+//!
+//! The reverse case, two ids at one address, is the same machine seen before and
+//! after its identity changed (the persistence fix minted a second UUID once, so
+//! `80426693-…` and `bfac0b3b-…` both claim `10.144.0.250:17873`). One identity
+//! answering at an address while a *paired* row for the same `host:port` is
+//! offline (or a row under the old name-derived `desktop-<name>-<hash>` id) is
+//! that machine's old identity: its token moves to the id that answers, the
+//! stale row is dropped, and the move is logged as
+//! `[peers] identity migrated id=old→new addr=…`. Two identities answering at
+//! one address at the same time are two processes: both rows stay, flagged
+//! `addressConflict: true`. A row that cannot be attributed to the device that
+//! owns the address is kept and reported `needsRepair: true` — never dropped.
 //!
 //! Extra probe targets (beyond `10.144.0.0/24:17873`) come from this device's
 //! loopback, `DSH_PEERS_EXTRA` and `<stateDir>/peers-targets.txt`; they exist so
@@ -147,14 +156,16 @@ struct RemappedPair {
     address: String,
 }
 
-/// One legacy pairing row that could not be mapped and must be re-paired.
+/// One pairing row that could not be mapped and must be re-paired.
 #[derive(Clone, Debug, Default)]
 struct RepairPair {
     id: String,
     name: String,
+    /// Machine-readable explanation, echoed in the API and the audit log.
+    reason: String,
 }
 
-/// What `Peers::migrate_legacy_pairs` did on this request (also audited).
+/// What `Peers::migrate_pair_identities` did on this request (also audited).
 #[derive(Clone, Debug, Default)]
 struct MigrationReport {
     remapped: Vec<RemappedPair>,
@@ -294,13 +305,21 @@ impl Peers {
     // ------------------------------------------------------------ discovery
 
     /// The cached devices, rescanning when the cache is older than 30 s.
+    ///
+    /// Three steps run before the rows are emitted, in this order:
+    ///
+    /// 1. a pairing row written under the old name-derived
+    ///    `desktop-<name>-<hash>` id is re-keyed onto the persistent UUID by
+    ///    name + address (round 5);
+    /// 2. a pairing row whose `host:port` now answers with a *different* id is
+    ///    that machine's earlier identity, so its token moves onto the id that
+    ///    answers and the stale row disappears (this round);
+    /// 3. discovery rows are merged: one row per identity, keyed
+    ///    `id@host:port` when an id answers at several addresses,
+    ///    `addressConflict` when several ids answer at one address.
     pub fn devices(&self, force: bool) -> Value {
         let (found, scanned_at, cached) = self.ensure_scan(force);
-        // A pairing row written under the old name-derived id
-        // (`desktop-<name>-<hash>`) is moved to the desktop's persistent UUID by
-        // name + address **before** the rows are merged, so an upgraded desktop
-        // stays paired instead of showing up as a new, unpaired device.
-        let migration = self.migrate_legacy_pairs(&found);
+        let migration = self.migrate_pair_identities(&found);
         let pairs = self
             .pairs
             .lock()
@@ -316,16 +335,31 @@ impl Peers {
         // hostname): keep both rows, key them `id@host:port` and flag the
         // conflict instead of collapsing them into one.
         let mut addresses: HashMap<String, HashSet<String>> = HashMap::new();
+        // And the mirror image: several *ids* answering at one address. That is
+        // only conflicting when more than one of them is live (two processes
+        // cannot share a port, a stale pairing row is handled by the migration
+        // above), so count live ids per address here.
+        let mut ids_at_address: HashMap<String, HashSet<String>> = HashMap::new();
         for device in &found {
             addresses
                 .entry(device.identity.id.clone())
                 .or_default()
                 .insert(address_of(device));
+            ids_at_address
+                .entry(address_of(device))
+                .or_default()
+                .insert(device.identity.id.clone());
         }
         let conflicted = |device: &Found| {
             addresses
                 .get(&device.identity.id)
                 .map(|set| set.len() > 1)
+                .unwrap_or(false)
+        };
+        let address_shared = |device: &Found| {
+            ids_at_address
+                .get(&address_of(device))
+                .map(|ids| ids.len() > 1)
                 .unwrap_or(false)
         };
 
@@ -349,18 +383,32 @@ impl Peers {
         ordered.sort_by(|left, right| left.0.cmp(&right.0));
         for (_key, device) in ordered {
             seen.insert(device.identity.id.clone());
-            let conflict = conflicted(device);
-            let paired = if conflict {
+            let id_conflict = conflicted(device);
+            let addr_conflict = address_shared(device);
+            // `pair_for_address` is the fallback for one id at several
+            // addresses; when the *address* is shared the ids are distinct, so
+            // the id alone is the exact pairing key and one row must never
+            // borrow the other identity's token.
+            let paired = if addr_conflict {
+                pairs.get(&device.identity.id)
+            } else if id_conflict {
                 pair_for_address(&pairs, device)
             } else {
                 pairs.get(&device.identity.id)
             };
-            let mut row = device_json(device, paired, true, conflict);
+            let mut row = device_json(device, paired, true);
+            row["identityConflict"] = json!(id_conflict || addr_conflict);
+            row["addressConflict"] = json!(addr_conflict);
             row["allowInbound"] = json!(self.control_allow(&device.identity.id));
             rows.push(row);
         }
         // Paired devices that are not answering right now stay listed as offline
         // so the panel does not lose them between scans.
+        let needs_repair: HashSet<&str> = migration
+            .needs_repair
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
         for (id, paired) in &pairs {
             // A pairing row written before self-exclusion existed must not
             // resurrect this Host as an offline device.
@@ -385,11 +433,38 @@ impl Peers {
                 source: "stored",
                 last_seen_ms: 0,
             };
-            let mut row = device_json(&device, Some(paired), false, false);
+            let mut row = device_json(&device, Some(paired), false);
+            // Kept (not deleted) only because the token could not be attributed;
+            // the panel must say "需要重新配对" instead of showing a dead row.
+            row["needsRepair"] = json!(needs_repair.contains(id.as_str()));
             row["allowInbound"] = json!(self.control_allow(id));
             rows.push(row);
         }
         rows.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+        // The response documents *why* a row needs a new pairing; a row that
+        // cannot be attributed is kept, so the user has to be told what to do.
+        let mut remapped_rows: Vec<Value> = Vec::with_capacity(migration.remapped.len());
+        for entry in &migration.remapped {
+            remapped_rows.push(json!({
+                "from": entry.from,
+                "to": entry.to,
+                "name": entry.name,
+                "address": entry.address,
+            }));
+        }
+        let mut repair_rows: Vec<Value> = Vec::with_capacity(migration.needs_repair.len());
+        for entry in &migration.needs_repair {
+            let reason = if entry.reason.is_empty() {
+                "needs re-pairing / 需要重新配对"
+            } else {
+                entry.reason.as_str()
+            };
+            repair_rows.push(json!({
+                "id": entry.id,
+                "name": entry.name,
+                "reason": reason,
+            }));
+        }
         json!({
             "devices": rows,
             "selfId": own_id,
@@ -398,51 +473,60 @@ impl Peers {
             "scanning": false,
             "subnet": self.subnet,
             "port": self.scan_port,
+            // Both "old name-derived id" and "same address, different id" moves
+            // land here; `from` is the id that no longer answers.
             "identityMigration": {
-                "remapped": migration.remapped.iter().map(|entry| json!({
-                    "from": entry.from,
-                    "to": entry.to,
-                    "name": entry.name,
-                    "address": entry.address,
-                })).collect::<Vec<_>>(),
-                "needsRepair": migration.needs_repair.iter().map(|entry| json!({
-                    "id": entry.id,
-                    "name": entry.name,
-                    "reason": "name-matches-but-address-does-not; needs re-pairing / 需要重新配对",
-                })).collect::<Vec<_>>(),
+                "remapped": remapped_rows,
+                "needsRepair": repair_rows,
             },
         })
     }
 
-    /// Move pairing rows keyed by the old name-derived id
-    /// (`desktop-<hostname>-<sha1[0..6]>`) onto the desktop's persistent UUID.
+    /// Move stored pairing tokens onto the identity that answers today.
     ///
-    /// The upgrade leaves exactly two facts that identify the same machine: its
-    /// display name and the address it was reached at. A row matching both is
-    /// re-keyed (token included) so the user does not have to pair again. A row
-    /// whose name matches a *live* device at another address cannot be trusted
-    /// (the machine moved, or two machines share a name) and is reported as
-    /// "needs re-pairing" instead of being dropped silently.
-    fn migrate_legacy_pairs(&self, found: &[Found]) -> MigrationReport {
+    /// Two independent facts can leave a paired row under an id nobody
+    /// advertises any more:
+    ///
+    /// - the id was the old name-derived `desktop-<hostname>-<sha1[0..6]>`
+    ///   (`remap_legacy_pairs`), and
+    /// - the machine's persisted UUID itself changed once (the identity fix
+    ///   minted `bfac0b3b-…` where `80426693-…` used to be), so **both** rows
+    ///   are UUIDs and only the address proves they are one machine
+    ///   (`merge_same_address_pairs`).
+    ///
+    /// Both moves keep the token; a row that cannot be attributed is kept and
+    /// reported as "needs re-pairing" instead of being dropped silently.
+    fn migrate_pair_identities(&self, found: &[Found]) -> MigrationReport {
         let mut report = MigrationReport::default();
         let changed = {
             let mut pairs = self
                 .pairs
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            remap_legacy_pairs(&mut pairs, found, &mut report)
+            let mut changed = remap_legacy_pairs(&mut pairs, found, &mut report);
+            changed |= merge_same_address_pairs(&mut pairs, found, &mut report);
+            changed
         };
         for entry in &report.remapped {
+            // The exact line operators grep for: once to stderr (logcat on the
+            // phone), once to `peers.log` beside `peers.json`.
+            eprintln!(
+                "[peers] identity migrated id={}→{} addr={}",
+                entry.from, entry.to, entry.address
+            );
             self.audit(&format!(
-                "identity-migrated from={} to={} name={} address={}",
-                entry.from, entry.to, entry.name, entry.address
+                "[peers] identity migrated id={}→{} addr={} name={}",
+                entry.from, entry.to, entry.address, entry.name
             ));
         }
         for entry in &report.needs_repair {
+            eprintln!(
+                "[peers] identity migration needs re-pairing id={} name={} ({})",
+                entry.id, entry.name, entry.reason
+            );
             self.audit(&format!(
-                "identity-migration needs re-pairing id={} name={} \
-                 (name matches a live device at another address)",
-                entry.id, entry.name
+                "identity-migration needs re-pairing id={} name={} ({})",
+                entry.id, entry.name, entry.reason
             ));
         }
         if changed {
@@ -1133,13 +1217,19 @@ impl Peers {
 
 // ------------------------------------------------------------------ helpers
 
-fn device_json(device: &Found, paired: Option<&Paired>, online: bool, conflict: bool) -> Value {
+/// One discovery/stored row. Conflict and repair flags are patched in by
+/// `Peers::devices`, which is the only place that knows the whole list.
+fn device_json(device: &Found, paired: Option<&Paired>, online: bool) -> Value {
     json!({
         "id": device.identity.id,
         // Always present: `id@host:port`. Unique even when two devices still
         // advertise one id, and the key the panel/proxy can address them by.
         "addressKey": address_key_of(device),
-        "identityConflict": conflict,
+        "identityConflict": false,
+        // Two *different* ids answering at one address (the panel says 「地址冲突」).
+        "addressConflict": false,
+        // Kept only because its token could not be attributed: re-pair it.
+        "needsRepair": false,
         "name": if device.identity.name.is_empty() { device.identity.id.clone() } else { device.identity.name.clone() },
         "baseUrl": device.base_url,
         "host": device.host,
@@ -1196,7 +1286,7 @@ fn pair_for_address<'a>(
     })
 }
 
-/// Re-key legacy pairing rows; see `Peers::migrate_legacy_pairs`.
+/// Re-key legacy pairing rows; see `Peers::migrate_pair_identities`.
 ///
 /// Kept as a free function over the map so the unit tests can exercise the
 /// mapping (and the "needs re-pairing" branch) without a filesystem or a scan.
@@ -1240,13 +1330,14 @@ fn remap_legacy_pairs(
                 report.needs_repair.push(RepairPair {
                     id: old_id.clone(),
                     name: row.name.clone(),
+                    reason: "name-matches-but-address-does-not; needs re-pairing / 需要重新配对"
+                        .into(),
                 });
             }
             continue;
         };
-        let new_id = device.identity.id.clone();
         let mut entry = row.clone();
-        entry.id = new_id.clone();
+        entry.id = device.identity.id.clone();
         if entry.name.is_empty() {
             entry.name = device.identity.name.clone();
         }
@@ -1256,39 +1347,151 @@ fn remap_legacy_pairs(
         if entry.port == 0 {
             entry.port = device_port(device);
         }
-        match pairs.get(&new_id) {
-            Some(existing) => {
-                // A row written after the upgrade wins: only fill its blanks.
-                let mut merged = existing.clone();
-                if merged.token.is_empty() {
-                    merged.token = entry.token;
-                }
-                if merged.base_url.is_empty() {
-                    merged.base_url = entry.base_url;
-                }
-                if merged.name.is_empty() {
-                    merged.name = entry.name;
-                }
-                if merged.port == 0 {
-                    merged.port = entry.port;
-                }
-                if merged.paired_at == 0 {
-                    merged.paired_at = entry.paired_at;
-                }
-                pairs.insert(new_id.clone(), merged);
+        adopt_identity(pairs, old_id, entry, address.unwrap_or_default(), report);
+        changed = true;
+    }
+    changed
+}
+
+/// The `host:port` a pairing row was last reached at (`None` when unreadable).
+fn pair_address(row: &Paired) -> Option<String> {
+    split_base_url(&row.base_url).map(|(host, port)| format!("{host}:{port}"))
+}
+
+/// Whether a stored row can be the earlier identity of the device that owns its
+/// address.
+///
+/// The address proves the row points at the same machine; the display name is
+/// the only other fact, so an empty name — or a name equal to the stored id, as
+/// rows written with the id as their name — counts as "unknown" rather than as
+/// a contradiction.
+fn same_machine(row: &Paired, row_id: &str, device: &Found) -> bool {
+    let stored = row.name.trim();
+    let advertised = device.identity.name.trim();
+    stored.is_empty() || stored == row_id || advertised.is_empty() || same_name(stored, advertised)
+}
+
+/// Move one pairing row onto the identity that answers now.
+///
+/// Both migrations end here: the row keeps its token, a row already written
+/// under the new id is the newer fact (only its blanks are filled), and the old
+/// key never survives.
+fn adopt_identity(
+    pairs: &mut BTreeMap<String, Paired>,
+    from_id: String,
+    entry: Paired,
+    address: String,
+    report: &mut MigrationReport,
+) {
+    let new_id = entry.id.clone();
+    match pairs.get_mut(&new_id) {
+        Some(existing) => {
+            if existing.token.is_empty() {
+                existing.token = entry.token;
             }
-            None => {
-                pairs.insert(new_id.clone(), entry);
+            if existing.base_url.is_empty() {
+                existing.base_url = entry.base_url;
+            }
+            if existing.name.is_empty() {
+                existing.name = entry.name.clone();
+            }
+            if existing.port == 0 {
+                existing.port = entry.port;
+            }
+            if existing.paired_at == 0 {
+                existing.paired_at = entry.paired_at;
             }
         }
-        pairs.remove(&old_id);
-        report.remapped.push(RemappedPair {
-            from: old_id,
-            to: new_id,
-            name: row.name.clone(),
-            address: address.unwrap_or_default(),
-        });
-        changed = true;
+        None => {
+            pairs.insert(new_id.clone(), entry.clone());
+        }
+    }
+    pairs.remove(&from_id);
+    report.remapped.push(RemappedPair {
+        from: from_id,
+        to: new_id,
+        name: entry.name,
+        address,
+    });
+}
+
+/// Fold a pairing row whose `host:port` now answers with a **different** id onto
+/// that identity; see `Peers::migrate_pair_identities`.
+///
+/// The observed bug this fixes: the Mac's persisted UUID changed once
+/// (`80426693-…` → `bfac0b3b-…`), so `peers.json` kept a paired-but-offline row
+/// for the dead id while the same address answered as the new one. The address
+/// is identical and the name matches, which is exactly "one machine, second
+/// identity": the token moves to the id that answers and only that row remains.
+///
+/// Two live identities at one address stay two rows (`addressConflict`), and a
+/// row whose name contradicts the identity that owns the address is kept and
+/// reported (`needsRepair`) — the token is never guessed away.
+fn merge_same_address_pairs(
+    pairs: &mut BTreeMap<String, Paired>,
+    found: &[Found],
+    report: &mut MigrationReport,
+) -> bool {
+    let mut changed = false;
+    // One entry per address, holding the distinct identities answering there.
+    let mut online: BTreeMap<String, Vec<&Found>> = BTreeMap::new();
+    for device in found {
+        if device.identity.id.trim().is_empty() {
+            continue;
+        }
+        let answering = online.entry(address_of(device)).or_default();
+        if !answering
+            .iter()
+            .any(|known| known.identity.id == device.identity.id)
+        {
+            answering.push(device);
+        }
+    }
+    for (address, devices) in &online {
+        // Two live processes at one address cannot share a port, so this is a
+        // real conflict (a cloned `identity.json`): keep both rows and let
+        // `devices()` flag them. Never guess whose token is whose.
+        if devices.len() != 1 {
+            continue;
+        }
+        let device = devices[0];
+        let new_id = device.identity.id.trim();
+        let stale: Vec<String> = pairs
+            .iter()
+            .filter(|(id, row)| {
+                id.as_str() != new_id && pair_address(row).as_deref() == Some(address.as_str())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for old_id in stale {
+            let Some(row) = pairs.get(&old_id).cloned() else {
+                continue;
+            };
+            if !same_machine(&row, &old_id, device) {
+                // The address is owned by an identity whose name disagrees: the
+                // row cannot be attributed, so keep it and say so.
+                report.needs_repair.push(RepairPair {
+                    id: old_id.clone(),
+                    name: row.name.clone(),
+                    reason: "same-address-but-name-differs; needs re-pairing / 需要重新配对"
+                        .into(),
+                });
+                continue;
+            }
+            let mut entry = row.clone();
+            entry.id = new_id.to_string();
+            if entry.name.is_empty() {
+                entry.name = device.identity.name.clone();
+            }
+            if entry.base_url.is_empty() {
+                entry.base_url = device.base_url.clone();
+            }
+            if entry.port == 0 {
+                entry.port = device_port(device);
+            }
+            adopt_identity(pairs, old_id, entry, address.clone(), report);
+            changed = true;
+        }
     }
     changed
 }
@@ -2630,6 +2833,146 @@ mod tests {
         assert!(
             peers.pairs.lock().unwrap().contains_key("desktop-yixin-72ac43"),
             "an unmappable row must survive for the user to inspect"
+        );
+        let audit = std::fs::read_to_string(dir.join("peers.log")).unwrap_or_default();
+        assert!(audit.contains("needs re-pairing"), "the audit must explain it: {audit}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real bug: one machine, two UUIDs, one address. The stale row is the
+    /// same machine's earlier identity, so its token moves and it disappears.
+    #[test]
+    fn a_second_identity_at_one_address_adopts_the_old_token() {
+        let (dir, peers) = temp_peers("identity-address-merge");
+        let old_id = "80426693-ab66-402b-b70a-3b4c122d11d6";
+        let new_id = "bfac0b3b-4c88-4e23-8bc9-16d8c25b2147";
+        let mac = "MSXs-MacBook-Air.local";
+        {
+            let mut pairs = peers.pairs.lock().unwrap();
+            pairs.insert(
+                old_id.into(),
+                Paired {
+                    id: old_id.into(),
+                    name: mac.into(),
+                    base_url: "http://10.144.0.250:17873".into(),
+                    port: 17873,
+                    token: "mac-token".into(),
+                    paired_at: 1_797_051_366_279,
+                },
+            );
+        }
+        // The Mac now answers at the same address under its current identity.
+        seed_cache(&peers, vec![named_device(new_id, mac, "10.144.0.250", 17873)]);
+        let value = peers.devices(false);
+        let rows = value["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "the dead identity must not be listed twice: {value}");
+        assert_eq!(rows[0]["id"], new_id);
+        assert_eq!(rows[0]["paired"], true, "the machine must stay paired: {value}");
+        assert_eq!(rows[0]["online"], true);
+        assert_eq!(rows[0]["needsRepair"], false);
+        assert_eq!(rows[0]["addressConflict"], false);
+        let report = &value["identityMigration"]["remapped"];
+        assert_eq!(report[0]["from"], old_id);
+        assert_eq!(report[0]["to"], new_id);
+        assert_eq!(report[0]["address"], "10.144.0.250:17873");
+        {
+            let pairs = peers.pairs.lock().unwrap();
+            assert!(!pairs.contains_key(old_id), "the old id must be gone");
+            let migrated = pairs.get(new_id).expect("the token must move to the live id");
+            assert_eq!(migrated.token, "mac-token", "the pairing token must survive");
+            assert_eq!(migrated.name, mac);
+            assert_eq!(migrated.base_url, "http://10.144.0.250:17873");
+        }
+        // Persisted to peers.json, so the next start needs no scan to stay paired.
+        let text = std::fs::read_to_string(dir.join(PAIRS_FILE)).unwrap();
+        assert!(text.contains("mac-token"));
+        assert!(!text.contains(old_id), "peers.json still holds the dead id: {text}");
+        // And the exact line operators grep for.
+        let audit = std::fs::read_to_string(dir.join("peers.log")).unwrap_or_default();
+        assert!(
+            audit.contains(&format!(
+                "[peers] identity migrated id={old_id}→{new_id} addr=10.144.0.250:17873"
+            )),
+            "the migration must be logged: {audit}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two live identities at one address are two processes: both rows stay and
+    /// the panel is told the address is contested.
+    #[test]
+    fn two_online_identities_at_one_address_are_flagged_as_an_address_conflict() {
+        let (dir, peers) = temp_peers("identity-address-conflict");
+        seed_cache(
+            &peers,
+            vec![
+                named_device("bfac0b3b-4c88-4e23-8bc9-16d8c25b2147", "mac", "10.144.0.250", 17873),
+                named_device("80426693-ab66-402b-b70a-3b4c122d11d6", "mac", "10.144.0.250", 17873),
+            ],
+        );
+        let value = peers.devices(false);
+        let rows = value["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "both live identities must be listed: {value}");
+        for row in rows {
+            assert_eq!(row["identityConflict"], true, "conflict must be flagged: {row}");
+            assert_eq!(row["addressConflict"], true, "same address must be flagged: {row}");
+            assert_eq!(row["online"], true);
+        }
+        assert!(
+            value["identityMigration"]["remapped"].as_array().unwrap().is_empty(),
+            "nothing may be merged while two processes answer: {value}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A row whose name contradicts the identity that owns the address cannot be
+    /// attributed: it is kept and flagged, never dropped or relocated.
+    #[test]
+    fn an_unattributable_same_address_row_is_flagged_not_deleted() {
+        let (dir, peers) = temp_peers("identity-address-repair");
+        let old_id = "80426693-ab66-402b-b70a-3b4c122d11d6";
+        {
+            let mut pairs = peers.pairs.lock().unwrap();
+            pairs.insert(
+                old_id.into(),
+                Paired {
+                    id: old_id.into(),
+                    name: "some-other-laptop".into(),
+                    base_url: "http://10.144.0.250:17873".into(),
+                    port: 17873,
+                    token: "old-token".into(),
+                    paired_at: 1,
+                },
+            );
+        }
+        seed_cache(
+            &peers,
+            vec![named_device(
+                "bfac0b3b-4c88-4e23-8bc9-16d8c25b2147",
+                "MSXs-MacBook-Air.local",
+                "10.144.0.250",
+                17873,
+            )],
+        );
+        let value = peers.devices(false);
+        let rows = value["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "the dead row must stay visible: {value}");
+        let stored = rows
+            .iter()
+            .find(|row| row["id"] == old_id)
+            .expect("the unattributable row must survive");
+        assert_eq!(stored["online"], false);
+        assert_eq!(stored["needsRepair"], true, "the panel must ask for a re-pair: {stored}");
+        assert_eq!(stored["paired"], true);
+        let report = &value["identityMigration"]["needsRepair"];
+        assert_eq!(report[0]["id"], old_id);
+        assert!(
+            report[0]["reason"].as_str().unwrap().contains("needs re-pairing"),
+            "the reason must be explicit: {value}"
+        );
+        assert!(
+            peers.pairs.lock().unwrap().contains_key(old_id),
+            "a row that cannot be attributed must not be deleted"
         );
         let audit = std::fs::read_to_string(dir.join("peers.log")).unwrap_or_default();
         assert!(audit.contains("needs re-pairing"), "the audit must explain it: {audit}");
