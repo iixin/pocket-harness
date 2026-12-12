@@ -102,7 +102,7 @@ npm test --prefix packages/mobile-bridge
 Pairing: on the phone open **Settings → 本机 Host** and read the 6-digit code; on the desktop open `http://<phone>:17875/` and follow `install.md`, or install the bundle directly:
 
 ```powershell
-dsh plugin --profile <profile> add .\dsh-mobile-bridge-0.1.0.tgz
+dsh plugin --profile <profile> add .\dsh-mobile-bridge-0.1.1.tgz
 ```
 
 Mesh is optional and external: install EasyTier yourself, join the same network (`tun1`, `10.144.0.0/24`, port `17873`). The app neither bundles nor configures a VPN.
@@ -124,4 +124,4 @@ MIT — see [LICENSE](LICENSE). Third-party components keep their own licenses, 
 
 ## 9. Status
 
-`v0.1.0`. Verified on a real Android arm64 phone plus a Windows desktop: APK build and install, in-process Host, official UI, mesh pairing, desktop bundle, `/dist` install path. Not verified on macOS or Linux real machines. Known limits: panel mounting needs the official Electron shell, so the Android WebView shell cannot mount desktop panels; official Host endpoints outside the list above are unavailable; HMR file watching is not implemented; voice input needs a DashScope key.
+`v0.1.1`. Verified on a real Android arm64 phone plus a Windows desktop: APK build and install, in-process Host, official UI, mesh pairing, desktop bundle, `/dist` install path. Not verified on macOS or Linux real machines. Known limits: panel mounting needs the official Electron shell, so the Android WebView shell cannot mount desktop panels; official Host endpoints outside the list above are unavailable; HMR file watching is not implemented; voice input needs a DashScope key.

@@ -128,7 +128,7 @@ npm test --prefix packages/mobile-bridge
 `install.md` 安装，或直接装 bundle：
 
 ```powershell
-dsh plugin --profile <profile> add .\dsh-mobile-bridge-0.1.0.tgz
+dsh plugin --profile <profile> add .\dsh-mobile-bridge-0.1.1.tgz
 ```
 
 mesh 是可选项，且由用户自备：自行安装 EasyTier 并加入同一网络（`tun1`、`10.144.0.0/24`、端口
@@ -160,7 +160,7 @@ Copyright (c) 2026 DeepSeek）、`zxing-core`（Apache-2.0）、EasyTier（外�
 
 ## 9. 状态
 
-`v0.1.0`。已在真实 Android arm64 手机 + Windows 桌面上验证：APK 构建与安装、进程内 Host、
+`v0.1.1`。已在真实 Android arm64 手机 + Windows 桌面上验证：APK 构建与安装、进程内 Host、
 官方 UI、mesh 配对、桌面 bundle、`/dist` 安装链路。未在 macOS/Linux 实机验证。已知限制：面板挂载
 依赖官方 Electron 外壳，Android WebView 壳无法挂载桌面面板；上述列表之外的官方 Host 端点不可用；
 HMR 文件监听未实现；语音输入需要 DashScope key。
